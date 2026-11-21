@@ -6,6 +6,7 @@ import { matchFilters } from 'nostr-tools/filter';
 import type { Event, Filter } from 'nostr-tools';
 import { Buzz, type Delivery } from '../src/buzz.ts';
 import { seconds } from '../src/relay.ts';
+import { replyInstruction } from '../src/index.ts';
 
 const STREAM = '00000000-0000-0000-0000-000000000001';
 const DM = '00000000-0000-0000-0000-000000000002';
@@ -136,8 +137,11 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
     setSystemTime(new Date((root.created_at + 330) * 1000));
     chat(owner, STREAM, 'between windows', replyTags, seconds() - 1);
     chat(agent, STREAM, 'agent finally replied', replyTags);
-    chat(owner, STREAM, 'after agent reply', [['e', root.id, '', 'root'], ['e', 'a'.repeat(64), '', 'reply']]);
+    const nested = chat(owner, STREAM, 'after agent reply', [['e', root.id, '', 'root'], ['e', 'a'.repeat(64), '', 'reply']]);
     await until(() => seen.some(e => e.text === 'after agent reply'), 'watch opens again after a late agent post');
+    const wake = seen.find(event => event.id === nested.id);
+    if (!wake) throw new Error('Missing nested reply wake');
+    expect(replyInstruction(wake)).toContain(`--reply-to ${root.id} --content -`);
     expect(seen.filter(e => /between windows|agent finally replied/.test(e.text))).toEqual([]);
 
     roster(DM, 'dm', keys);

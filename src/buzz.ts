@@ -145,6 +145,7 @@ export class Buzz {
     private readonly callbacks: {
       delivery(value: Delivery): void;
       invalidated(room?: string): void;
+      readiness?(ready: boolean): void;
       status(message: string, warn?: boolean): void;
     },
   ) {}
@@ -264,6 +265,7 @@ export class Buzz {
     this.refreshTimer?.();
     this.refreshDeadline?.();
     this.refreshTimer = this.refreshDeadline = undefined;
+    this.callbacks.readiness?.(false);
   }
 
   private coverage(reason: string): void {
@@ -401,6 +403,7 @@ export class Buzz {
           this.grants.clear();
         }
         this.discovered = true;
+        this.callbacks.readiness?.(true);
         this.status('connected');
         if (count >= DISCOVERY_MAX) this.coverage('Membership snapshot reached 1,000 rooms');
         this.sync();
