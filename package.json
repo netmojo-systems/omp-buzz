@@ -1,0 +1,17 @@
+{
+  "name": "@netmojo-systems/omp-buzz",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Live Buzz mentions, DMs, and watched threads in Oh My Pi",
+  "type": "module",
+  "files": ["src"],
+  "omp": { "extensions": ["./src/index.ts"] },
+  "scripts": { "check": "tsc --noEmit", "test": "bun test" },
+  "dependencies": { "nostr-tools": "2.26.1", "ws": "8.21.0" },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.0.1",
+    "@types/bun": "1.3.14",
+    "@types/ws": "8.18.1",
+    "typescript": "5.9.3"
+  }
+}
