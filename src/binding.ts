@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { getPublicKey } from 'nostr-tools/pure';
 import { hexKey } from './relay.ts';
 
-export interface Binding { name: string; relay: string; agent: string; owner: string }
+export interface Binding { name: string; relay: string; agent: string; owner: string; label?: string }
 export const state = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'omp-buzz');
 const keyDir = join(homedir(), '.config', 'buzz-agents');
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -54,7 +54,9 @@ export function parseBinding(raw: string): Binding {
     !('relay' in value) || typeof value.relay !== 'string' || !('agent' in value) || typeof value.agent !== 'string' ||
     !('owner' in value) || typeof value.owner !== 'string' || !hexKey.test(value.agent) || !hexKey.test(value.owner) || value.agent === value.owner) throw new Error('Invalid Buzz project binding.');
   keyPath(value.name);
-  return { name: value.name, relay: relayUrl(value.relay).href, agent: value.agent, owner: value.owner };
+  const label = 'label' in value ? value.label : undefined;
+  if (label !== undefined && (typeof label !== 'string' || !label.trim())) throw new Error('Invalid Buzz display name.');
+  return { name: value.name, relay: relayUrl(value.relay).href, agent: value.agent, owner: value.owner, label };
 }
 const bindingFile = (root: string) => join(root, '.omp', 'buzz.json');
 export function loadBinding(root: string) {
@@ -80,6 +82,21 @@ export function saveBinding(root: string, value: Binding) {
   const path = bindingFile(root);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+}
+
+/** Change only the label of the identity that is currently connected. */
+export function saveLabel(root: string, expected: Binding, label: string): void {
+  const current = loadBinding(root);
+  if (!current || current.name !== expected.name || current.agent !== expected.agent ||
+      current.relay !== expected.relay || current.owner !== expected.owner) {
+    throw new Error('Buzz binding changed while connected.');
+  }
+  const path = bindingFile(root);
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify({ ...current, label }, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, path);
+  } finally { unlink(temporary); }
 }
 const approvalFile = (root: string, b: Binding) => join(state, 'approvals', digest(JSON.stringify([root, b.relay, b.agent, b.owner])));
 export function approved(root: string, b: Binding) {

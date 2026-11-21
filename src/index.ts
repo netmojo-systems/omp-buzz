@@ -4,8 +4,9 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Buzz, type Delivery } from './buzz.ts';
 import { type Timer } from './relay.ts';
-import { approved, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, type Binding } from './binding.ts';
+import { approved, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
 import { prepareBinding, showEnrollment } from './setup.ts';
+import { announceConnection, profileHasLabel } from './announce.ts';
 const wrapper = fileURLToPath(new URL('./omp-buzz-cli.ts', import.meta.url));
 
 /** Keep agent replies at the root of the Buzz conversation, not under the waking reply. */
@@ -46,21 +47,20 @@ export default function ompBuzz(pi: ExtensionAPI) {
   }
 
   async function buzz(sessionId: string, signal: AbortSignal, ...args: string[]): Promise<unknown> {
+    if (signal.aborted || leasedId !== sessionId) throw new Error('Buzz is no longer connected for this session.');
     const result = await pi.exec('/usr/bin/env', [`PI_SESSION_ID=${sessionId}`, 'bun', '--no-env-file', wrapper, '--format', 'json', ...args], { signal });
     if (result.code !== 0) throw new Error('Buzz CLI call failed');
     const reply: unknown = JSON.parse(result.stdout);
-    if (!reply || typeof reply !== 'object' || !('accepted' in reply) || reply.accepted !== true) throw new Error('Buzz did not accept the request');
+    if (!(args[0] === 'users' && args[1] === 'get') &&
+        (!reply || typeof reply !== 'object' || !('accepted' in reply) || reply.accepted !== true)) throw new Error('Buzz did not accept the request');
     return reply;
   }
 
   async function notifyOwner(candidate: Binding, sessionId: string, notice: AbortController) {
-    const signal = AbortSignal.any([notice.signal, AbortSignal.timeout(15_000)]);
     try {
-      const dm = await buzz(sessionId, signal, 'dms', 'open', '--pubkey', candidate.owner);
-      if (!dm || typeof dm !== 'object' || !('dm_id' in dm) || typeof dm.dm_id !== 'string' ||
-          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(dm.dm_id)) throw new Error('Missing Buzz DM channel');
-      if (signal.aborted || leasedId !== sessionId) return;
-      await buzz(sessionId, signal, 'messages', 'send', '--channel', dm.dm_id, '--content', `${candidate.name} connected to Buzz from omp. You can reply here to reach this session.`);
+      await announceConnection(candidate, notice.signal,
+        (signal, ...args) => buzz(sessionId, signal, ...args),
+        message => ctx?.ui.notify(message, 'warning'));
     } catch {
       if (!notice.signal.aborted) ctx?.ui.notify('Buzz connected, but could not send the owner a DM. Check Buzz before retrying.', 'warning');
     } finally {
@@ -72,6 +72,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
     const id = ready ? ctx?.sessionManager.getSessionId() : undefined;
     if (id === leasedId) return;
     const release = revoke;
+    ownerNotice?.abort();
     revoke = undefined;
     leasedId = undefined;
     release?.();
@@ -274,12 +275,23 @@ export default function ompBuzz(pi: ExtensionAPI) {
         const label = args.trim().slice(command.length).trim();
         if (!label) { context.ui.notify('Usage: /buzz label <display name>', 'info'); return; }
         const id = context.sessionManager.getSessionId();
-        if (leasedId !== id) { context.ui.notify('Connect to Buzz before changing the display name.', 'warning'); return; }
+        const active = binding;
+        if (leasedId !== id || !root || !active) { context.ui.notify('Connect to Buzz before changing the display name.', 'warning'); return; }
+        if (ownerNotice) { context.ui.notify('Wait for the connect announcement to finish before changing the display name.', 'info'); return; }
         try {
-          await buzz(id, AbortSignal.timeout(15_000), 'users', 'set-profile', `--name=${label}`);
+          const signal = AbortSignal.timeout(15_000);
+          await buzz(id, signal, 'users', 'set-profile', `--name=${label}`);
+          const profiles = await buzz(id, signal, 'users', 'get', '--pubkey', active.agent);
+          if (!profileHasLabel(profiles, active.agent, label)) throw new Error('The relay profile did not change.');
           context.ui.notify(`Buzz display name updated to ${label}.`, 'info');
         } catch {
           context.ui.notify('Could not confirm the Buzz display name update. Check your Buzz profile before retrying.', 'warning');
+          return;
+        }
+        try {
+          saveLabel(root, active, label);
+        } catch {
+          context.ui.notify('The Buzz display name changed, but the project label could not be saved. Check .omp/buzz.json.', 'warning');
         }
         return;
       }

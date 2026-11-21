@@ -1,5 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent';
 import { existsSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { basename } from 'node:path';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { approve, approved, keyPath, loadBinding, readKey, relayUrl, saveBinding, saveKey, type Binding } from './binding.ts';
 import { hexKey } from './relay.ts';
@@ -41,6 +43,10 @@ export async function prepareBinding(ctx: ExtensionContext, root: string, name: 
   const owner = (await ctx.ui.input('Buzz owner public key (hex)'))?.trim().toLowerCase();
   if (owner === undefined) return;
   if (!hexKey.test(owner)) throw new Error('Use a 64-character hex owner public key.');
+  const defaultLabel = `${hostname().split('.')[0]}/${basename(root)}`;
+  const displayName = await ctx.ui.input('Buzz display name (Enter for default)', defaultLabel);
+  if (displayName === undefined) return;
+  const label = displayName.trim() || defaultLabel;
   const action = await ctx.ui.select('Buzz identity', ['Select existing key', 'Create key']);
   if (!action) return;
   const chosen = name || (await ctx.ui.input('Buzz identity name'))?.trim();
@@ -53,9 +59,9 @@ export async function prepareBinding(ctx: ExtensionContext, root: string, name: 
   try {
     const agent = key?.agent ?? getPublicKey(secret);
     if (agent === owner) throw new Error('Use a dedicated agent key, not the owner key.');
-    binding = { name: chosen, relay, agent, owner };
+    binding = { name: chosen, relay, agent, owner, label };
     const operation = reuse ? 'Use existing' : 'Create';
-    if (!await ctx.ui.confirm('Approve Buzz binding?', `${operation} identity ${chosen}\n${root}\n${relay}\nAgent: ${agent}\nOwner: ${owner}`)) return;
+    if (!await ctx.ui.confirm('Approve Buzz binding?', `${operation} identity ${chosen}\nDisplay name: ${label}\n${root}\n${relay}\nAgent: ${agent}\nOwner: ${owner}`)) return;
     if (!reuse) saveKey(chosen, secret, agent);
     saveBinding(root, binding);
     approve(root, binding);
