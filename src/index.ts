@@ -4,8 +4,9 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Buzz, type Delivery } from './buzz.ts';
 import { type Timer } from './relay.ts';
-import { approved, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, type Binding } from './binding.ts';
-import { prepareBinding } from './setup.ts';
+import { approved, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
+import { prepareBinding, showEnrollment } from './setup.ts';
+import { announceConnection, profileHasLabel } from './announce.ts';
 const wrapper = fileURLToPath(new URL('./omp-buzz-cli.ts', import.meta.url));
 
 /** Keep agent replies at the root of the Buzz conversation, not under the waking reply. */
@@ -35,11 +36,43 @@ export default function ompBuzz(pi: ExtensionAPI) {
   let leasedId: string | undefined;
   let revoke: (() => void) | undefined;
   let changing = false;
+  let ownerNotice: AbortController | undefined;
+
+  function showStatus(context: ExtensionContext) {
+    if (!listener) {
+      context.ui.notify('Buzz is not active. Run /buzz connect.', 'info');
+      return;
+    }
+    context.ui.notify(`Buzz: ${listener.summary}; ${queue.length} pending; ${autoPaused ? 'paused' : inPlan() ? 'plan mode' : 'wakes enabled'}`, 'info');
+  }
+
+  async function buzz(sessionId: string, signal: AbortSignal, ...args: string[]): Promise<unknown> {
+    if (signal.aborted || leasedId !== sessionId) throw new Error('Buzz is no longer connected for this session.');
+    const result = await pi.exec('/usr/bin/env', [`PI_SESSION_ID=${sessionId}`, 'bun', '--no-env-file', wrapper, '--format', 'json', ...args], { signal });
+    if (result.code !== 0) throw new Error('Buzz CLI call failed');
+    const reply: unknown = JSON.parse(result.stdout);
+    if (!(args[0] === 'users' && args[1] === 'get') &&
+        (!reply || typeof reply !== 'object' || !('accepted' in reply) || reply.accepted !== true)) throw new Error('Buzz did not accept the request');
+    return reply;
+  }
+
+  async function notifyOwner(candidate: Binding, sessionId: string, notice: AbortController) {
+    try {
+      await announceConnection(candidate, notice.signal,
+        (signal, ...args) => buzz(sessionId, signal, ...args),
+        message => ctx?.ui.notify(message, 'warning'));
+    } catch {
+      if (!notice.signal.aborted) ctx?.ui.notify('Buzz connected, but could not send the owner a DM. Check Buzz before retrying.', 'warning');
+    } finally {
+      if (ownerNotice === notice) ownerNotice = undefined;
+    }
+  }
 
   function lease(ready: boolean) {
     const id = ready ? ctx?.sessionManager.getSessionId() : undefined;
     if (id === leasedId) return;
     const release = revoke;
+    ownerNotice?.abort();
     revoke = undefined;
     leasedId = undefined;
     release?.();
@@ -51,6 +84,8 @@ export default function ompBuzz(pi: ExtensionAPI) {
 
   function teardown() {
     discard();
+    ownerNotice?.abort();
+    ownerNotice = undefined;
     try { lease(false); }
     finally {
       unlisten?.();
@@ -150,8 +185,12 @@ export default function ompBuzz(pi: ExtensionAPI) {
     lease(listener.membershipReady);
   }
 
-  function connect(context: ExtensionContext, candidate: Binding) {
-    if (listener) return 'Buzz already has a listener; use /buzz disconnect first.';
+  function connect(context: ExtensionContext, candidate: Binding, announce = false) {
+    if (listener) {
+      if (announce) showStatus(context);
+      return 'Buzz already has a listener.';
+    }
+    let reportReady = announce;
     const executable = Bun.which('buzz');
     if (!executable) throw new Error('Install the Buzz CLI before connecting.');
     const key = readKey(candidate.name);
@@ -179,6 +218,13 @@ export default function ompBuzz(pi: ExtensionAPI) {
         status: (status, warn) => {
           ctx?.ui.setStatus('omp-buzz', `Buzz: ${status}`);
           if (warn) ctx?.ui.notify(`Buzz: ${status}`, 'warning');
+          if (status.startsWith('Buzz rejected this identity')) reportReady = false;
+          if (status === 'connected' && reportReady && leasedId && ctx) {
+            reportReady = false;
+            showStatus(ctx);
+            ownerNotice = new AbortController();
+            void notifyOwner(candidate, leasedId, ownerNotice);
+          }
         },
       });
       listener.start();
@@ -221,11 +267,35 @@ export default function ompBuzz(pi: ExtensionAPI) {
   pi.on('session_shutdown', (_event, context) => { if (isMain(context)) teardown(); });
 
   pi.registerCommand('buzz', {
-    description: 'Buzz listener: connect, disconnect, status, pause, resume, reconnect',
+    description: 'Buzz listener: connect (DM owner on each new explicit connection), enrollment, label, disconnect, status, pause, resume, reconnect',
     handler: async (args, context) => {
       if (!isMain(context)) return;
       const [command, ...words] = args.trim().split(/\s+/);
-      if (command === 'connect' || command === 'disconnect') {
+      if (command === 'label') {
+        const label = args.trim().slice(command.length).trim();
+        if (!label) { context.ui.notify('Usage: /buzz label <display name>', 'info'); return; }
+        const id = context.sessionManager.getSessionId();
+        const active = binding;
+        if (leasedId !== id || !root || !active) { context.ui.notify('Connect to Buzz before changing the display name.', 'warning'); return; }
+        if (ownerNotice) { context.ui.notify('Wait for the connect announcement to finish before changing the display name.', 'info'); return; }
+        try {
+          const signal = AbortSignal.timeout(15_000);
+          await buzz(id, signal, 'users', 'set-profile', `--name=${label}`);
+          const profiles = await buzz(id, signal, 'users', 'get', '--pubkey', active.agent);
+          if (!profileHasLabel(profiles, active.agent, label)) throw new Error('The relay profile did not change.');
+          context.ui.notify(`Buzz display name updated to ${label}.`, 'info');
+        } catch {
+          context.ui.notify('Could not confirm the Buzz display name update. Check your Buzz profile before retrying.', 'warning');
+          return;
+        }
+        try {
+          saveLabel(root, active, label);
+        } catch {
+          context.ui.notify('The Buzz display name changed, but the project label could not be saved. Check .omp/buzz.json.', 'warning');
+        }
+        return;
+      }
+      if (command === 'connect' || command === 'enrollment' || command === 'disconnect') {
         if (changing) { context.ui.notify('A Buzz setup operation is in progress.', 'warning'); return; }
         changing = true;
         try {
@@ -233,9 +303,13 @@ export default function ompBuzz(pi: ExtensionAPI) {
           if (command === 'disconnect') {
             teardown();
             context.ui.notify('Disconnected from Buzz.', 'info');
+          } else if (command === 'enrollment') {
+            const candidate = loadBinding(root);
+            if (!candidate) throw new Error('No Buzz identity bound to this project. Run /buzz connect first.');
+            await showEnrollment(context, candidate);
           } else {
             const candidate = await prepareBinding(context, root, words[0] ?? '');
-            if (candidate) context.ui.notify(connect(context, candidate), 'info');
+            if (candidate) context.ui.notify(connect(context, candidate, true), 'info');
           }
         } catch (error) {
           context.ui.notify(error instanceof Error ? error.message : 'Buzz operation failed.', 'error');
@@ -249,7 +323,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
       switch (args.trim()) {
         case '':
         case 'status':
-          context.ui.notify(`Buzz: ${listener.summary}; ${queue.length} pending; ${autoPaused ? 'paused' : inPlan() ? 'plan mode' : listener.config.owner ? 'wakes enabled' : 'notify-only'}`, 'info');
+          showStatus(context);
           break;
         case 'pause': pause(); break;
         case 'resume':
@@ -258,7 +332,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
           context.ui.notify(inPlan() ? 'Buzz remains notify-only in plan mode.' : 'Buzz will handle new messages without replaying paused wakes.', 'info');
           break;
         case 'reconnect': listener.reconnect(); break;
-        default: context.ui.notify('Usage: /buzz status|pause|resume|reconnect', 'info');
+        default: context.ui.notify('Usage: /buzz connect [name]|enrollment|label <display name>|disconnect|status|pause|resume|reconnect', 'info');
       }
     },
   });
