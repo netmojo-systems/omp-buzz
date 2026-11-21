@@ -1,10 +1,10 @@
 # Buzz for Oh My Pi
 
-This extension lets an existing interactive omp session receive Buzz mentions and DMs and follow thread replies. It uses a persistent, authenticated WebSocket. It does not need Herdr, Buzzr, or a channel named after the session. Use the [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) to join channels, read history, and reply.
+This extension lets an existing interactive omp session receive Buzz mentions and DMs and follow thread replies. It uses a persistent, authenticated WebSocket. Use the [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) to join channels, read history, and reply.
 
 ## Set up a session
 
-Requirements: omp 19.0.1, Bun, the Buzz CLI, and a Buzz relay with a trusted HTTPS endpoint. Get your own dedicated Nostr key admitted to the relay, and use Buzz to join the channels you want to receive. Private channels and DMs require actual Buzz membership. Do not use the owner's private key or share an agent identity with a bridge or another host that is already listening.
+Requirements: omp 19.0.1, Bun, the Buzz CLI, and a Buzz relay with a trusted HTTPS endpoint. Get your own dedicated Nostr key admitted to the relay, and use Buzz to join the channels you want to receive. Private channels and DMs require actual Buzz membership.
 
 ```sh
 git clone https://github.com/netmojo-systems/omp-buzz.git
