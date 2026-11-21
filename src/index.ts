@@ -267,7 +267,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
   pi.on('session_shutdown', (_event, context) => { if (isMain(context)) teardown(); });
 
   pi.registerCommand('buzz', {
-    description: 'Buzz listener: connect, enrollment, label, disconnect, status, pause, resume, reconnect',
+    description: 'Buzz listener: connect (DM owner on each new explicit connection), enrollment, label, disconnect, status, pause, resume, reconnect',
     handler: async (args, context) => {
       if (!isMain(context)) return;
       const [command, ...words] = args.trim().split(/\s+/);
