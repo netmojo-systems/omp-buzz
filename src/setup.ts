@@ -4,6 +4,24 @@ import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { approve, approved, keyPath, loadBinding, readKey, relayUrl, saveBinding, saveKey, type Binding } from './binding.ts';
 import { hexKey } from './relay.ts';
 
+/** Show only public binding data; dismissing or editing the dialog has no effect. */
+export async function showEnrollment(ctx: ExtensionContext, binding: Binding): Promise<void> {
+  await ctx.ui.editor('Buzz enrollment — copy the public key or operator command', [
+    `Identity: ${binding.name}`,
+    `Relay: ${binding.relay}`,
+    '',
+    'Agent public key (hex):',
+    binding.agent,
+    '',
+    'If this relay requires membership and the key is not admitted, send the public key to its operator.',
+    'For a self-hosted Buzz relay, the operator runs this in the relay environment:',
+    '',
+    `buzz-admin add-member --role member --pubkey ${binding.agent}`,
+    '',
+    'Then run /buzz connect and check /buzz status. Private channels require separate access.',
+  ].join('\n'));
+}
+
 export async function prepareBinding(ctx: ExtensionContext, root: string, name: string): Promise<Binding | undefined> {
   const existing = loadBinding(root);
   if (existing) {
@@ -31,15 +49,16 @@ export async function prepareBinding(ctx: ExtensionContext, root: string, name: 
   const reuse = action === 'Select existing key' || existsSync(path);
   const key = reuse ? readKey(chosen) : undefined;
   const secret = key?.secret ?? generateSecretKey();
+  let binding: Binding;
   try {
     const agent = key?.agent ?? getPublicKey(secret);
     if (agent === owner) throw new Error('Use a dedicated agent key, not the owner key.');
-    const binding = { name: chosen, relay, agent, owner };
+    binding = { name: chosen, relay, agent, owner };
     const operation = reuse ? 'Use existing' : 'Create';
     if (!await ctx.ui.confirm('Approve Buzz binding?', `${operation} identity ${chosen}\n${root}\n${relay}\nAgent: ${agent}\nOwner: ${owner}`)) return;
     if (!reuse) saveKey(chosen, secret, agent);
     saveBinding(root, binding);
     approve(root, binding);
-    ctx.ui.notify(`Buzz identity ${chosen}: ${agent}. Have the operator admit this public key, then run /buzz connect.`, 'info');
   } finally { secret.fill(0); }
+  await showEnrollment(ctx, binding);
 }
