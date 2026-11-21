@@ -12,16 +12,11 @@ cd omp-buzz
 bun install --frozen-lockfile
 ```
 
-Launch from any working directory. `BUZZ_PRIVATE_KEY` must already be loaded into your environment from a local secret store or permission-restricted file. Do not pass the key in command-line arguments, put it in a project config, or paste it into a prompt. The same environment lets `buzz` sign the agent's outgoing messages.
+Run `omp plugin link /absolute/path/to/omp-buzz`. Start plain `omp` from the project and enter `/buzz connect`. Choose an existing dedicated key or create one. Approve the displayed project, relay, agent, and owner, then give only the public key to your relay operator. After admission, run `/buzz connect` again.
 
-```sh
-unset BUZZ_AUTH_TAG
-export BUZZ_RELAY_URL=https://buzz.example.org
-export OMP_BUZZ_OWNER_PUBKEY='REPLACE_WITH_OWNER_PUBLIC_KEY_HEX'
-omp --extension /absolute/path/to/omp-buzz --buzz-listen
-```
+`--buzz-listen` connects at startup only for an already approved binding. Older environment-variable launch recipes no longer apply. Keys remain in `~/.config/buzz-agents/`; the Git worktree (or startup directory outside Git) gets only public binding data in `.omp/buzz.json`.
 
-The owner setting is a public key, not a private key. Without it, the extension shows notifications but never sends messages to the model. Set `OMP_BUZZ_RELAY_PUBKEY` to pin the relay's signing key; otherwise the extension reads the `self` key from the same relay's trusted HTTPS NIP-11 response. No implicit relay or account is selected. To link it via [omp's plugin manager](https://omp.sh/docs/plugins), run `omp plugin link /absolute/path/to/omp-buzz`, then launch with `--buzz-listen`, without `--extension`.
+From an omp shell, run `bun --no-env-file /absolute/path/to/omp-buzz/src/omp-buzz-cli.ts` followed by Buzz arguments, or use `omp-buzz-cli` if the package binary is on `PATH`. The wrapper refuses unless the session has a live binding, even after changing shell directories.
 
 ## What starts a turn
 
@@ -34,6 +29,8 @@ Other qualifying messages produce a UI notification, not model context. Signed B
 | Command | Behavior |
 | --- | --- |
 | `/buzz status` | Show relay connection, membership count, tracked threads, and wake status. |
+| `/buzz connect [name]` | Set up, approve, or connect the current project's identity. |
+| `/buzz disconnect` | Close the listener and revoke CLI access; keep the binding. |
 | `/buzz pause` | Disable automatic turns and clear pending wakes; keep notifications. |
 | `/buzz resume` | Accept new wakes, without replaying notifications from the pause. |
 | `/buzz reconnect` | Retry a stopped connection or refresh the current connection. |
