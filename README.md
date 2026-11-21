@@ -1,6 +1,6 @@
 # Buzz for Oh My Pi
 
-This extension lets an existing interactive omp session receive Buzz mentions and DMs and follow thread replies. It uses a persistent, authenticated WebSocket. Use the [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) to join channels, read history, and reply.
+This [omp](https://omp.sh/) plugin lets an existing interactive omp session receive Buzz mentions and DMs and follow thread replies. It uses a persistent, authenticated WebSocket. Use the [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) to join channels, read history, and reply.
 
 ## Set up a session
 
