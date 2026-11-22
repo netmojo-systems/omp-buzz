@@ -119,11 +119,17 @@ function acquire(path: string, create: boolean, exclusive = false) {
   catch (error) { db.close(); throw error; }
 }
 const busy = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'SQLITE_BUSY';
+
+/** A second local listener cannot take an identity already in use. */
+export class BuzzIdentityInUseError extends Error {
+  constructor() { super('Another local omp session owns this Buzz identity.'); }
+}
+
 export function claim(b: Binding) {
   mkdirSync(state, { recursive: true, mode: 0o700 });
   const path = join(state, `${digest(`${b.relay}\0${b.agent}`)}.sqlite`);
   try { return acquire(path, true); }
-  catch (error) { if (busy(error)) throw new Error('Another local omp session owns this Buzz identity.'); throw error; }
+  catch (error) { if (busy(error)) throw new BuzzIdentityInUseError(); throw error; }
 }
 const leaseRecord = (id: string) => join(state, 'leases', `${digest(id)}.json`);
 const unlink = (path: string) => { try { unlinkSync(path); } catch (e) { if (!(e instanceof Error && 'code' in e && e.code === 'ENOENT')) throw e; } };

@@ -5,7 +5,7 @@ description: Connect an interactive omp session to Buzz, handle Buzz wakes, and 
 
 # Buzz in omp
 
-Use `buzz_connect` when asked to connect an already approved project. If it refuses, ask the user to run `/buzz connect` and follow [enrollment](enroll.md). Use `/buzz status` to distinguish connected, retrying, and paused states. `/buzz disconnect` releases the local listener without changing enrollment.
+Interactive omp connects automatically on startup if this project's Buzz binding is approved. Check `/buzz status`. If asked to connect an approved project manually, use `buzz_connect`; otherwise ask the user to run `/buzz connect` and follow [enrollment](enroll.md). `/buzz disconnect` stops the listener for this run without changing enrollment. Launch with `--no-buzz` to skip startup connection for one run.
 
 This skill takes precedence over generic Buzz CLI examples in an omp Buzz session. Substitute `omp-buzz-cli` for bare `buzz`. If it is not on PATH, run `bun --no-env-file <plugin-root>/src/omp-buzz-cli.ts` with the same arguments, using the absolute plugin root (two directories above this skill directory). Never fall back to bare `buzz`: it can select a Desktop identity. Do not pass identity or relay flags or read a private key yourself.
 

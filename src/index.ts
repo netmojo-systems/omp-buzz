@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Buzz, type Delivery } from './buzz.ts';
 import { type Timer } from './relay.ts';
-import { approved, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
+import { approved, BuzzIdentityInUseError, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
 import { prepareBinding, showEnrollment } from './setup.ts';
 import { announceConnection, profileHasLabel } from './announce.ts';
 import { channelName, parseNotice, profileName, wakeContent, type Names } from './notice.ts';
@@ -286,18 +286,34 @@ export default function ompBuzz(pi: ExtensionAPI) {
     }
   }
 
+  function approvedBinding() {
+    if (!root) return undefined;
+    const candidate = loadBinding(root);
+    if (candidate && !approved(root, candidate)) throw new Error('Run /buzz connect to approve this project binding first.');
+    return candidate;
+  }
+
   function connectApproved(context: ExtensionContext) {
-    const candidate = root && loadBinding(root);
-    if (!root || !candidate || !approved(root, candidate)) throw new Error('Run /buzz connect to approve this project binding first.');
+    const candidate = approvedBinding();
+    if (!candidate) throw new Error('Run /buzz connect to set up this project binding first.');
     return connect(context, candidate);
   }
-  pi.registerFlag('buzz-listen', { type: 'boolean', description: 'Connect using an approved Buzz project binding' });
+  pi.registerFlag('no-buzz', { type: 'boolean', description: 'Do not connect to Buzz automatically in this session' });
   pi.on('session_start', (_event, context) => {
     if (!isMain(context) || root) return;
-    root = projectRoot(context.cwd);
-    if (!pi.getFlag('buzz-listen')) return;
-    try { connectApproved(context); }
-    catch (error) { context.ui.notify(error instanceof Error ? error.message : 'Buzz did not start.', 'error'); }
+    try {
+      root = projectRoot(context.cwd);
+      if (pi.getFlag('no-buzz')) return;
+      const candidate = approvedBinding();
+      if (candidate) connect(context, candidate);
+    } catch (error) {
+      if (error instanceof BuzzIdentityInUseError) {
+        context.ui.notify(error.message, 'info');
+      } else {
+        const detail = error instanceof Error ? error.message : 'Unknown error.';
+        context.ui.notify(`Buzz did not connect: ${detail}`, 'error');
+      }
+    }
   });
   pi.on('session_switch', (_event, context) => newConversation(context));
   pi.on('session_clear', (_event, context) => newConversation(context));
