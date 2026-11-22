@@ -1,5 +1,6 @@
 import type { Event, Filter } from 'nostr-tools';
 import { Relay, hexKey, relaySigner, seconds, type Clock, type Timer } from './relay.ts';
+import { PeerWaits } from './peer-waits.ts';
 
 const ROOM = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CHAT = [9, 40002, 45001, 45003];
@@ -53,7 +54,7 @@ export interface Delivery {
   text: string;
   dm: boolean;
   forum: boolean;
-  reason: 'mention' | 'dm' | 'reply';
+  reason: 'mention' | 'dm' | 'reply' | 'peer reply';
   canWake: boolean;
 }
 interface Stream {
@@ -121,6 +122,8 @@ export class Buzz {
   private readonly rooms = new Map<string, Roster>();
   private readonly grants = new Map<string, number>();
   private readonly seen = new Map<string, number>();
+  private readonly notified = new Map<string, number>();
+  private readonly peerWaits: PeerWaits;
   private readonly watches = new Map<string, Watch>();
   private readonly streams = new Map<string, Stream>();
   private readonly repairs = new Map<string, number>();
@@ -143,15 +146,18 @@ export class Buzz {
     readonly config: BuzzConfig,
     private readonly clock: Clock,
     private readonly callbacks: {
-      delivery(value: Delivery): void;
+      delivery(value: Delivery): boolean;
       invalidated(room?: string): void;
       readiness?(ready: boolean): void;
+      waitExpired?(room: string, root: string): void;
       status(message: string, warn?: boolean): void;
     },
-  ) {}
+  ) {
+    this.peerWaits = new PeerWaits(clock, () => this.sync(), (room, root) => callbacks.waitExpired?.(room, root));
+  }
 
   get summary(): string {
-    return `${this.state}; ${this.rooms.size} joined channels, ${this.watches.size} tracked threads${this.gap ? `; ${this.gap}` : ''}`;
+    return `${this.state}; ${this.rooms.size} joined channels, ${this.watches.size} tracked threads, ${this.peerWaits.size} peer reply waits${this.gap ? `; ${this.gap}` : ''}`;
   }
 
   get membershipReady(): boolean { return this.discovered; }
@@ -161,21 +167,27 @@ export class Buzz {
   close(): void {
     this.lifetime.abort();
     this.retry?.();
+    this.peerWaits.clear('Buzz disconnected; the reply wait was cancelled.');
     this.resetConnection();
     this.config.secret.fill(0);
     this.watches.clear();
     this.seen.clear();
+    this.notified.clear();
   }
 
   clearWatches(): void {
     this.watches.clear();
+    this.peerWaits.clear('The conversation changed; the reply wait was cancelled.');
     this.sync();
   }
 
   eligible(value: Delivery): boolean {
     if (!this.discovered) return false;
     const room = this.rooms.get(value.room);
-    if (!room || value.time < room.since || !room.members.has(value.author)) return false;
+    if (!room || !room.members.has(value.author)) return false;
+    if (value.author !== this.config.owner && !this.peerCanWake(room, value.reason)) return false;
+    if (value.reason === 'peer reply') return !room.dm;
+    if (value.time < room.since) return false;
     if (value.reason === 'reply') {
       const watch = this.watches.get(`${value.room}/${value.root}`);
       return inWindow(watch, value.time);
@@ -200,7 +212,53 @@ export class Buzz {
     openWindow(watch, at);
     this.watches.set(key, watch);
     this.sync();
-    return 'Watching for owner replies for up to five minutes.';
+    return 'Watching for channel members’ replies for up to five minutes.';
+  }
+
+  /** Arm one peer reply on an existing thread, optionally replaying from our own question. */
+  async awaitReply(room: string, root: string, authors: string[], duration: number, after?: string, signal?: AbortSignal): Promise<void> {
+    const roster = this.rooms.get(room);
+    if (!ROOM.test(room) || !hexKey.test(root)) throw new Error('Use a channel UUID and canonical thread root event ID.');
+    if (!this.discovered || !roster || roster.dm) throw new Error('Not a joined non-DM channel.');
+    if (authors.includes(this.config.self)) throw new Error('A peer reply wait cannot include your own public key.');
+    if (after !== undefined && !hexKey.test(after)) throw new Error('Use your question event ID for after.');
+    signal?.throwIfAborted();
+    await this.peerWaits.arm(room, root, authors, duration, after === undefined ? undefined : async cancelled => {
+      const lookupSignal = signal ? AbortSignal.any([cancelled, signal]) : cancelled;
+      return this.questionTime(room, root, after, lookupSignal);
+    });
+  }
+
+  stopAwaitReply(room: string, root: string): void {
+    if (!this.peerWaits.end(`${room}/${root}`, 'The Buzz reply wait was cancelled.')) throw new Error('No reply wait is active for this thread.');
+    this.sync();
+  }
+
+  private async questionTime(room: string, root: string, id: string, cancelled: AbortSignal): Promise<number> {
+    const relay = this.relay;
+    if (!relay) throw new Error('Buzz disconnected; the reply wait was not armed.');
+    const signal = AbortSignal.any([cancelled, AbortSignal.timeout(10_000)]);
+    signal.throwIfAborted();
+    const request = Promise.withResolvers<number>();
+    let ownQuestion: Event | undefined;
+    const close = relay.subscribe([{ kinds: CHAT, ids: [id], '#h': [room], limit: 1 }], {
+      event: event => {
+        if (event.id === id && event.pubkey === this.config.self && tag(event, 'h') === room &&
+            thread(event).root === root) ownQuestion = event;
+      },
+      eose: () => {
+        const now = seconds();
+        if (!ownQuestion || ownQuestion.created_at < now - REPLAY || ownQuestion.created_at > now ||
+            this.relay !== relay || !this.rooms.has(room)) {
+          request.reject(new Error('Anchor must be your own signed question in this thread, no older than 15 minutes.'));
+        } else request.resolve(ownQuestion.created_at);
+      },
+      closed: () => request.reject(new Error('Buzz refused the question lookup; the reply wait was not armed.')),
+    });
+    const abort = () => request.reject(cancelled.aborted ? cancelled.reason : new Error('Question lookup timed out; the reply wait was not armed.'));
+    signal.addEventListener('abort', abort, { once: true });
+    try { return await request.promise; }
+    finally { signal.removeEventListener('abort', abort); close(); }
   }
 
   autoWatch(value: Delivery): void {
@@ -237,6 +295,7 @@ export class Buzz {
     this.resetConnection();
     if (this.lifetime.signal.aborted) return;
     if (terminal) {
+      this.peerWaits.clear('Buzz authentication failed; the reply wait was cancelled.');
       this.status(`${reason}; stopped (use /buzz reconnect)`, true);
       return;
     }
@@ -254,6 +313,7 @@ export class Buzz {
   }
 
   private resetConnection(): void {
+    this.peerWaits.clear('Buzz disconnected during the question lookup; the reply wait was not armed.', undefined, true);
     this.discovered = false;
     this.noticesReady = false;
     this.relay?.close();
@@ -344,6 +404,7 @@ export class Buzz {
   private remove(room: string): void {
     this.rooms.delete(room);
     for (const [key, watch] of this.watches) if (watch.room === room) this.watches.delete(key);
+    this.peerWaits.clear('Buzz channel access was lost; the reply wait was cancelled.', room);
     this.callbacks.invalidated(room);
   }
 
@@ -462,6 +523,14 @@ export class Buzz {
         since: Math.max(this.boot, seconds() - REPLAY, watch.start, this.rooms.get(watch.room)?.since ?? 0), limit: PAGE,
       }));
     }
+    // A separate stream can replay the question-to-arming gap even if the
+    // owner watch for this thread is already live.
+    for (const { key: id, room, root, since, authors } of this.peerWaits.subscriptions()) if (this.rooms.has(room)) {
+      const key = `await:${id}`;
+      next.set(key, () => this.messages(relay, key, {
+        kinds: CHAT, '#h': [room], '#e': [root], authors, since, limit: PAGE,
+      }, true));
+    }
     for (const [key, stream] of this.streams) if (!next.has(key)) {
       stream.close();
       this.streams.delete(key);
@@ -497,7 +566,7 @@ export class Buzz {
     return Math.max(this.floor(), Math.min(...rooms.map(room => this.rooms.get(room)?.since ?? this.floor())));
   }
 
-  private messages(relay: Relay, key: string, filter: Filter): Stream {
+  private messages(relay: Relay, key: string, filter: Filter, peerOnly = false): Stream {
     const backlog: Message[] = [];
     let overflow = false;
     const stream: Stream = { ready: false, close: relay.subscribe([filter], {
@@ -510,7 +579,7 @@ export class Buzz {
           room, ...thread(event), text: event.content.slice(0, 8000),
           mention: event.tags.some(row => row[0] === 'p' && row[1] === this.config.self && row[3] !== 'owner'),
         };
-        if (stream.ready) this.message(message);
+        if (stream.ready) this.message(message, peerOnly);
         else if (backlog.length < PAGE) backlog.push(message);
         else overflow = true;
       },
@@ -520,7 +589,7 @@ export class Buzz {
         if (overflow || backlog.length >= PAGE) this.coverage('Message replay reached the subscription limit');
         backlog.sort((a, b) => a.time - b.time || a.order - b.order ||
           Number(b.author === this.config.self) - Number(a.author === this.config.self));
-        for (const event of backlog) this.message(event);
+        for (const event of backlog) this.message(event, peerOnly);
         backlog.length = 0;
       },
       closed: reason => { backlog.length = 0; this.repairStream(key, stream, reason); },
@@ -530,29 +599,44 @@ export class Buzz {
 
   private prune(): void {
     const now = seconds();
-    for (const [id, time] of this.seen) if (time < now - REPLAY - OVERLAP) this.seen.delete(id);
+    let oldest = now - REPLAY - OVERLAP;
+    for (const wait of this.peerWaits.subscriptions()) oldest = Math.min(oldest, wait.since);
+    for (const cache of [this.seen, this.notified]) for (const [id, time] of cache) if (time < oldest) cache.delete(id);
     for (const [id, watch] of this.watches) if (watch.hard <= now) this.watches.delete(id);
   }
 
-  private message({ room: roomId, author, time, id, root, reply, mention, text, kind }: Message): void {
+  /** Signed current members may wake only by a channel mention or scoped reply. */
+  private peerCanWake(room: Roster, reason: Delivery['reason']): boolean {
+    return !room.dm && (reason === 'mention' || reason === 'reply' || reason === 'peer reply');
+  }
+
+  private message({ room: roomId, author, time, id, root, reply, mention, text, kind }: Message, peerOnly: boolean): void {
     if (!this.discovered || this.seen.has(id)) return;
     const room = this.rooms.get(roomId);
-    if (!room || !room.members.has(author) || time < room.since || time > seconds() + 120) return;
+    if (!room || !room.members.has(author) || time > seconds() + 120) return;
     const watch = this.watches.get(`${roomId}/${root}`);
     if (author === this.config.self) {
       if (watch && reply) openWindow(watch, Math.min(seconds(), time));
       return;
     }
+    const key = `${roomId}/${root}`;
+    const expected = !room.dm && reply && this.peerWaits.match(key, author, time);
+    if (!expected && (peerOnly || time < room.since || this.notified.has(id))) return;
     const direct = room.dm && room.members.size === 2;
     const watched = !room.dm && reply && inWindow(watch, time);
-    const reason = mention ? 'mention' : direct ? 'dm' : watched ? 'reply' : undefined;
+    const reason = expected ? 'peer reply' : mention ? 'mention' : direct ? 'dm' : watched ? 'reply' : undefined;
     if (!reason) return;
-    if (this.seen.size >= 8192) {
-      this.prune();
-      if (this.seen.size >= 8192) { this.coverage('Delivery dedupe capacity exceeded'); return; }
+    if (this.seen.size >= 8192 || this.notified.size >= 8192) this.prune();
+    const canWake = author === this.config.owner || this.peerCanWake(room, reason);
+    if (canWake && this.seen.size >= 8192) { this.coverage('Delivery dedupe capacity exceeded'); return; }
+    if (expected) {
+      this.peerWaits.end(key, 'The expected peer reply arrived.');
+      this.sync();
     }
-    this.seen.set(id, time);
-    this.callbacks.delivery({ id, author, room: roomId, root, time, reason, text,
-      dm: room.dm, forum: kind === 45001 || kind === 45003, canWake: author === this.config.owner });
+    if (!canWake && this.notified.size >= 8192) { this.coverage('Notification dedupe capacity exceeded'); return; }
+    const queued = this.callbacks.delivery({ id, author, room: roomId, root, time, reason, text,
+      dm: room.dm, forum: kind === 45001 || kind === 45003, canWake });
+    if (queued) this.seen.set(id, time);
+    else if (this.notified.size < 8192) this.notified.set(id, time);
   }
 }

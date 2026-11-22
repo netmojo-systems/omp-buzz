@@ -20,6 +20,7 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
   const agent = generateSecretKey();
   const owner = generateSecretKey();
   const guest = generateSecretKey();
+  const outsider = generateSecretKey();
   const keys = [agent, owner, guest].map(getPublicKey);
   const [self, controller, third] = keys;
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -39,6 +40,7 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
   let auths = 0;
   let caughtUp = 0;
   let watched = 0;
+  let dropAnchorLookup = false;
   server.on('connection', ws => {
     const subscriptions = new Map<string, Filter[]>();
     sockets.set(ws, subscriptions);
@@ -56,6 +58,7 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
         send(['OK', id.id, authorized, '']);
       } else if (type === 'CLOSE') subscriptions.delete(id);
       else if (type === 'REQ' && authorized) {
+        if (dropAnchorLookup && filters.some((f: Filter) => f.ids)) { ws.terminate(); return; }
         subscriptions.set(id, filters);
         for (const event of [...history].reverse()) if (matchFilters(filters, event)) send(['EVENT', id, event]);
         send(['EOSE', id]);
@@ -92,6 +95,8 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
   const seen: Delivery[] = [];
   const removed: string[] = [];
   const status: string[] = [];
+  const expired: string[] = [];
+  let pauseDelivery = false;
   const buzz = new Buzz({ url, secret: agent, self, owner: controller, relayKey: getPublicKey(relaySecret) }, {
     // Exercise the real paced REQ and reconnect timers while advancing
     // wall-clock event timestamps independently for multi-minute watches.
@@ -99,10 +104,12 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
   }, {
     delivery(value) {
       seen.push(value);
-      if (value.canWake && value.reason === 'mention') buzz.autoWatch(value);
+      if (value.canWake && !pauseDelivery && value.reason === 'mention') buzz.autoWatch(value);
       changed.emit('change');
+      return value.canWake && !pauseDelivery;
     },
     invalidated(room) { if (room) removed.push(room); changed.emit('change'); },
+    waitExpired(_room, root) { expired.push(root); changed.emit('change'); },
     status(message) { status.push(message); changed.emit('change'); },
   });
   buzz.start();
@@ -151,17 +158,75 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
     await until(() => seen.some(e => e.text === 'tagged after DM grew'), 'DM remains reachable after growing');
     expect(seen.some(e => e.text === 'untagged after DM grew')).toBe(false);
     roster(STREAM, 'stream', keys);
-    chat(guest, STREAM, 'mention from a new channel member', [['p', self]]);
-    await until(() => seen.some(e => e.text === 'mention from a new channel member' && !e.canWake), 'live channel roster catches new authors');
+    const outsideMention = chat(outsider, STREAM, 'nonmember mention', [['p', self]]);
+    const untagged = chat(guest, STREAM, 'ordinary untagged channel post');
+    const handoff = chat(guest, STREAM, 'peer review request', [['p', self]]);
+    await until(() => seen.some(e => e.id === handoff.id && e.canWake), 'peer mention starts the handoff');
+    expect(seen.some(e => e.id === outsideMention.id || e.id === untagged.id)).toBe(false);
+    const plain = chat(guest, STREAM, 'peer follow-up without a mention', [['e', handoff.id, '', 'reply']]);
+    await until(() => seen.some(e => e.id === plain.id && e.canWake), 'plain reply in the peer-initiated watch');
+
+    const ownQuestion = chat(agent, STREAM, 'peer question');
+    const questionTags = [['e', ownQuestion.id, '', 'reply']];
+    pauseDelivery = true;
+    const early = chat(guest, STREAM, 'fast peer reply', [...questionTags, ['p', self]]);
+    await until(() => seen.some(e => e.id === early.id && e.reason === 'mention'), 'peer mention while paused reaches the UI');
+    pauseDelivery = false;
+    await expect(buzz.awaitReply(STREAM, ownQuestion.id, [third], 300, early.id)).rejects.toThrow('your own signed question');
+    await buzz.awaitReply(STREAM, ownQuestion.id, [third], 300, ownQuestion.id);
+    await until(() => seen.some(e => e.id === early.id && e.reason === 'peer reply'), 'an already-notified reply wakes after explicit replay');
+    const peerWake = seen.find(e => e.id === early.id && e.reason === 'peer reply');
+    expect(peerWake && buzz.eligible(peerWake)).toBe(true);
+    const second = chat(guest, STREAM, 'second peer reply after one-shot wait', questionTags);
+    expect(seen.filter(e => e.id === early.id && e.reason === 'peer reply')).toHaveLength(1);
+
+    // A successful legacy owner watch is independent of a peer expectation;
+    // it must not consume the expectation for a different sender.
+    const reconnectQuestion = chat(agent, STREAM, 'reconnect question');
+    const reconnectTags = [['e', reconnectQuestion.id, '', 'reply']];
+    await buzz.awaitReply(STREAM, reconnectQuestion.id, [third], 300);
+    const wrongPeer = chat(owner, STREAM, 'wrong peer', reconnectTags);
 
     for (const ws of sockets.keys()) ws.terminate();
     await until(() => !buzz.membershipReady, 'disconnect');
     const commonTime = seconds();
     chat(owner, STREAM, 'replay one', replyTags, commonTime);
     chat(owner, STREAM, 'replay two', replyTags, commonTime);
+    const offline = chat(guest, STREAM, 'expected peer while offline', reconnectTags, commonTime);
     await until(() => seen.some(e => e.text === 'replay one') && seen.some(e => e.text === 'replay two'), 'same-second reconnect catch-up');
     expect(seen.filter(e => e.text === 'plain reply')).toHaveLength(1);
     expect(seen.some(e => e.text === 'between windows')).toBe(false);
+    await until(() => seen.some(e => e.id === offline.id && e.reason === 'peer reply'), 'signed peer reply caught up after reconnect');
+    expect(seen.some(e => e.id === wrongPeer.id)).toBe(false);
+    expect(seen.filter(e => e.id === offline.id)).toHaveLength(1);
+
+    const stopped = chat(agent, STREAM, 'cancelled peer wait');
+    await buzz.awaitReply(STREAM, stopped.id, [third], 300);
+    buzz.stopAwaitReply(STREAM, stopped.id);
+    const afterStop = chat(guest, STREAM, 'reply after stop', [['e', stopped.id, '', 'reply']]);
+    await buzz.awaitReply(STREAM, stopped.id, [third], 300);
+    buzz.clearWatches();
+    const afterClear = chat(guest, STREAM, 'reply after conversation reset', [['e', stopped.id, '', 'reply']]);
+
+    const limitRoot = chat(agent, STREAM, 'thread with a wake budget');
+    for (let i = 0; i < 6; i++) {
+      await buzz.awaitReply(STREAM, limitRoot.id, [third], 300);
+      buzz.stopAwaitReply(STREAM, limitRoot.id);
+    }
+    await expect(buzz.awaitReply(STREAM, limitRoot.id, [third], 300)).rejects.toThrow('six reply waits');
+
+    const timeout = chat(agent, STREAM, 'no reply arrives');
+    await buzz.awaitReply(STREAM, timeout.id, [third], 1);
+    await until(() => expired.includes(timeout.id), 'dedicated expiry notification');
+    expect(seen.some(e => e.root === timeout.id)).toBe(false);
+    expect(seen.some(e => e.id === afterStop.id || e.id === afterClear.id)).toBe(false);
+    await buzz.awaitReply(STREAM, timeout.id, [third], 300);
+    pauseDelivery = true;
+    const suppressed = chat(guest, STREAM, 'reply while paused', [['e', timeout.id, '', 'reply']]);
+    await until(() => seen.some(e => e.id === suppressed.id), 'peer reply reaches the existing pause gate');
+    expect(seen.some(e => e.id === second.id)).toBe(false);
+    pauseDelivery = false;
+    expect(() => buzz.stopAwaitReply(STREAM, timeout.id)).toThrow('No reply wait');
 
     const notice = (kind: number, room: string) => emit(finalizeEvent({ kind, created_at: seconds(), content: '',
       tags: [['h', room], ['p', self], ['t', 'stream']] }, relaySecret));
@@ -172,10 +237,16 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
     const queued = seen.find(e => e.text === 'mention immediately after join');
     if (!queued) throw new Error('Missing queued delivery');
     expect(buzz.eligible(queued)).toBe(true);
+    const revokedQuestion = chat(agent, LATER, 'wait on a channel about to be revoked');
+    await buzz.awaitReply(LATER, revokedQuestion.id, [third], 300);
     roster(LATER, 'stream', [controller, third], seconds() + 1);
     notice(44101, LATER);
     await until(() => removed.includes(LATER), 'membership revocation');
     expect(buzz.eligible(queued)).toBe(false);
+    expect(() => buzz.stopAwaitReply(LATER, revokedQuestion.id)).toThrow('No reply wait');
+    dropAnchorLookup = true;
+    await expect(buzz.awaitReply(STREAM, ownQuestion.id, [third], 300, ownQuestion.id)).rejects.toThrow('reply wait was not armed');
+    expect(() => buzz.stopAwaitReply(STREAM, ownQuestion.id)).toThrow('No reply wait');
     expect(status).toContain('connected');
   } finally {
     buzz.close();

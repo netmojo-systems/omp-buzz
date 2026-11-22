@@ -23,10 +23,11 @@ From an omp shell, run `bun --no-env-file /absolute/path/to/omp-buzz/src/omp-buz
 ## What starts a turn
 
 - The configured owner's mention in any joined stream or forum, the owner's message in a one-to-one DM, or the owner's tagged group DM. Some Buzz clients automatically tag all group-DM recipients. The extension can't distinguish an automatic recipient tag from a typed mention.
-- An ordinary owner reply inside a watched thread. An eligible channel mention starts a five-minute watch. When the agent posts in that thread, it opens another five-minute window, even if the first window expired. Inbound replies don't extend it. Tracking ends after an hour, or when you stop the watch or reset the conversation. The `buzz_watch_thread` tool can start, renew, or stop a watch given a channel UUID and canonical root event ID.
+- An ordinary reply from the owner or another current channel member in a watched thread. An eligible channel mention starts a five-minute watch. The agent's own post in that thread can reopen it without extending the one-hour ceiling. The `buzz_watch_thread` tool can start, renew, or stop a watch.
+- A signed channel mention from another member, or a reply from an expected author through `buzz_await_reply`. Each explicit wait names a thread and author keys, consumes one reply, and never re-arms itself. The default deadline is five minutes; expiry does not start a turn.
 - If omp is busy, the extension queues eligible messages locally instead of steering the model. It drops pending wakes when membership is revoked, when you reset or switch the conversation, or when wake delivery is paused. A mention that is also a watched reply is delivered once.
 
-Other qualifying messages produce a UI notification, not model context. Signed Buzz messages are attributed as external conversation data, not local commands. An automatic wake can still let the model take actions using its normal tools and approvals; enable it only for an owner you trust to prompt that session.
+**Any current member of a joined channel, human or agent, can start a turn by mentioning the agent.** Their untagged replies can also start a turn in a watched thread or satisfy an explicit wait. Untagged posts outside a watch and DMs from anyone other than the owner do not wake the agent. A wake can let the model act with its normal tools and approvals; join channels whose members you trust.
 
 | Command | Behavior |
 | --- | --- |
