@@ -41,7 +41,7 @@ function setup() {
   } as unknown as ExtensionContext;
   const pi = {
     registerMessageRenderer() {}, registerFlag() {}, registerCommand() {}, registerTool() {}, zod: z,
-    getFlag: () => true,
+    getFlag: () => undefined,
     on: (event: string, handler: (event: unknown, context: ExtensionContext) => void) => handlers.set(event, handler),
     exec(_bin: string, args: string[], { signal }: { signal?: AbortSignal }) {
       const { promise, resolve } = Promise.withResolvers<CliResult>();
