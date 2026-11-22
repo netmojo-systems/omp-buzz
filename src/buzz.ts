@@ -185,6 +185,7 @@ export class Buzz {
     if (!this.discovered) return false;
     const room = this.rooms.get(value.room);
     if (!room || !room.members.has(value.author)) return false;
+    if (value.author !== this.config.owner && !this.peerCanWake(room, value.reason)) return false;
     if (value.reason === 'peer reply') return !room.dm;
     if (value.time < room.since) return false;
     if (value.reason === 'reply') {
@@ -211,7 +212,7 @@ export class Buzz {
     openWindow(watch, at);
     this.watches.set(key, watch);
     this.sync();
-    return 'Watching for owner replies for up to five minutes.';
+    return 'Watching for channel members’ replies for up to five minutes.';
   }
 
   /** Arm one peer reply on an existing thread, optionally replaying from our own question. */
@@ -604,6 +605,11 @@ export class Buzz {
     for (const [id, watch] of this.watches) if (watch.hard <= now) this.watches.delete(id);
   }
 
+  /** Signed current members may wake only by a channel mention or scoped reply. */
+  private peerCanWake(room: Roster, reason: Delivery['reason']): boolean {
+    return !room.dm && (reason === 'mention' || reason === 'reply' || reason === 'peer reply');
+  }
+
   private message({ room: roomId, author, time, id, root, reply, mention, text, kind }: Message, peerOnly: boolean): void {
     if (!this.discovered || this.seen.has(id)) return;
     const room = this.rooms.get(roomId);
@@ -621,7 +627,7 @@ export class Buzz {
     const reason = expected ? 'peer reply' : mention ? 'mention' : direct ? 'dm' : watched ? 'reply' : undefined;
     if (!reason) return;
     if (this.seen.size >= 8192 || this.notified.size >= 8192) this.prune();
-    const canWake = expected || author === this.config.owner;
+    const canWake = author === this.config.owner || this.peerCanWake(room, reason);
     if (canWake && this.seen.size >= 8192) { this.coverage('Delivery dedupe capacity exceeded'); return; }
     if (expected) {
       this.peerWaits.end(key, 'The expected peer reply arrived.');

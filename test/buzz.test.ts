@@ -20,6 +20,7 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
   const agent = generateSecretKey();
   const owner = generateSecretKey();
   const guest = generateSecretKey();
+  const outsider = generateSecretKey();
   const keys = [agent, owner, guest].map(getPublicKey);
   const [self, controller, third] = keys;
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -103,7 +104,7 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
   }, {
     delivery(value) {
       seen.push(value);
-      if (value.canWake && value.reason === 'mention') buzz.autoWatch(value);
+      if (value.canWake && !pauseDelivery && value.reason === 'mention') buzz.autoWatch(value);
       changed.emit('change');
       return value.canWake && !pauseDelivery;
     },
@@ -157,21 +158,27 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
     await until(() => seen.some(e => e.text === 'tagged after DM grew'), 'DM remains reachable after growing');
     expect(seen.some(e => e.text === 'untagged after DM grew')).toBe(false);
     roster(STREAM, 'stream', keys);
-    chat(guest, STREAM, 'mention from a new channel member', [['p', self]]);
-    await until(() => seen.some(e => e.text === 'mention from a new channel member' && !e.canWake), 'live channel roster catches new authors');
+    const outsideMention = chat(outsider, STREAM, 'nonmember mention', [['p', self]]);
+    const untagged = chat(guest, STREAM, 'ordinary untagged channel post');
+    const handoff = chat(guest, STREAM, 'peer review request', [['p', self]]);
+    await until(() => seen.some(e => e.id === handoff.id && e.canWake), 'peer mention starts the handoff');
+    expect(seen.some(e => e.id === outsideMention.id || e.id === untagged.id)).toBe(false);
+    const plain = chat(guest, STREAM, 'peer follow-up without a mention', [['e', handoff.id, '', 'reply']]);
+    await until(() => seen.some(e => e.id === plain.id && e.canWake), 'plain reply in the peer-initiated watch');
 
-    const ownQuestion = chat(agent, STREAM, 'peer question', replyTags);
-    const early = chat(guest, STREAM, 'fast peer reply', [...replyTags, ['p', self]]);
-    await until(() => seen.some(e => e.id === early.id && !e.canWake), 'peer mention is initially notify-only');
-    await expect(buzz.awaitReply(STREAM, root.id, [third], 300, early.id)).rejects.toThrow('your own signed question');
-    await buzz.awaitReply(STREAM, root.id, [third], 300, ownQuestion.id);
+    const ownQuestion = chat(agent, STREAM, 'peer question');
+    const questionTags = [['e', ownQuestion.id, '', 'reply']];
+    pauseDelivery = true;
+    const early = chat(guest, STREAM, 'fast peer reply', [...questionTags, ['p', self]]);
+    await until(() => seen.some(e => e.id === early.id && e.reason === 'mention'), 'peer mention while paused reaches the UI');
+    pauseDelivery = false;
+    await expect(buzz.awaitReply(STREAM, ownQuestion.id, [third], 300, early.id)).rejects.toThrow('your own signed question');
+    await buzz.awaitReply(STREAM, ownQuestion.id, [third], 300, ownQuestion.id);
     await until(() => seen.some(e => e.id === early.id && e.reason === 'peer reply'), 'an already-notified reply wakes after explicit replay');
-    const peerWake = seen.find(e => e.id === early.id && e.canWake);
+    const peerWake = seen.find(e => e.id === early.id && e.reason === 'peer reply');
     expect(peerWake && buzz.eligible(peerWake)).toBe(true);
-    const second = chat(guest, STREAM, 'second peer reply', replyTags);
-    await until(() => seen.some(e => e.id === second.id), 'owner watch still notifies for a second reply');
-    expect(seen.find(e => e.id === second.id)?.canWake).toBe(false);
-    expect(seen.filter(e => e.id === early.id && e.canWake)).toHaveLength(1);
+    const second = chat(guest, STREAM, 'second peer reply after one-shot wait', questionTags);
+    expect(seen.filter(e => e.id === early.id && e.reason === 'peer reply')).toHaveLength(1);
 
     // A successful legacy owner watch is independent of a peer expectation;
     // it must not consume the expectation for a different sender.
@@ -217,6 +224,7 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
     pauseDelivery = true;
     const suppressed = chat(guest, STREAM, 'reply while paused', [['e', timeout.id, '', 'reply']]);
     await until(() => seen.some(e => e.id === suppressed.id), 'peer reply reaches the existing pause gate');
+    expect(seen.some(e => e.id === second.id)).toBe(false);
     pauseDelivery = false;
     expect(() => buzz.stopAwaitReply(STREAM, timeout.id)).toThrow('No reply wait');
 
@@ -237,8 +245,8 @@ test('auth, joined rooms, scoped watches, DMs, revocation and reconnect share th
     expect(buzz.eligible(queued)).toBe(false);
     expect(() => buzz.stopAwaitReply(LATER, revokedQuestion.id)).toThrow('No reply wait');
     dropAnchorLookup = true;
-    await expect(buzz.awaitReply(STREAM, root.id, [third], 300, ownQuestion.id)).rejects.toThrow('reply wait was not armed');
-    expect(() => buzz.stopAwaitReply(STREAM, root.id)).toThrow('No reply wait');
+    await expect(buzz.awaitReply(STREAM, ownQuestion.id, [third], 300, ownQuestion.id)).rejects.toThrow('reply wait was not armed');
+    expect(() => buzz.stopAwaitReply(STREAM, ownQuestion.id)).toThrow('No reply wait');
     expect(status).toContain('connected');
   } finally {
     buzz.close();
