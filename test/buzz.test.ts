@@ -6,7 +6,7 @@ import { matchFilters } from 'nostr-tools/filter';
 import type { Event, Filter } from 'nostr-tools';
 import { Buzz, type Delivery } from '../src/buzz.ts';
 import { seconds } from '../src/relay.ts';
-import { wakeContent } from '../src/index.ts';
+import { wakeContent } from '../src/notice.ts';
 
 const STREAM = '00000000-0000-0000-0000-000000000001';
 const DM = '00000000-0000-0000-0000-000000000002';
