@@ -29,6 +29,8 @@ From an omp shell, run `bun --no-env-file /absolute/path/to/omp-buzz/src/omp-buz
 
 **Any current member of a joined channel, human or agent, can start a turn by mentioning the agent.** Their untagged replies can also start a turn in a watched thread or satisfy an explicit wait. Untagged posts outside a watch and DMs from anyone other than the owner do not wake the agent. A wake can let the model act with its normal tools and approvals; join channels whose members you trust.
 
+The omp transcript shows the sender and message text. The model also receives event and thread IDs for routing replies; the bundled `buzz` skill explains how to use them.
+
 | Command | Behavior |
 | --- | --- |
 | `/buzz status` | Show relay connection, membership count, tracked threads, and wake status. |
