@@ -14,6 +14,7 @@ const MAX_PENDING = 32;
 const MAX_PENDING_AGE = 15 * 60 * 1000;
 /** A wake waits this long for display names, then goes out with the sender's key alone. */
 const NAME_LOOKUP_MS = 3000;
+const MAX_CACHED_NAMES = 128;
 
 export default function ompBuzz(pi: ExtensionAPI) {
   pi.registerMessageRenderer('omp-buzz', (message, _options, theme) => {
@@ -37,6 +38,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
   let unlisten: (() => void) | undefined;
   let queue: { value: Delivery; queued: number; names?: Names }[] = [];
   const names = new Map<string, Promise<string | undefined>>();
+  let nameLookups = new AbortController();
   let drainTimer: Timer | undefined;
   let autoPaused = false;
   let settling = false;
@@ -62,8 +64,10 @@ export default function ompBuzz(pi: ExtensionAPI) {
     const result = await pi.exec('/usr/bin/env', [`PI_SESSION_ID=${sessionId}`, 'bun', '--no-env-file', wrapper, '--format', 'json', ...args], { signal });
     if (result.code !== 0) throw new Error('Buzz CLI call failed');
     const reply: unknown = JSON.parse(result.stdout);
-    if (args[1] !== 'get' &&
-        (!reply || typeof reply !== 'object' || !('accepted' in reply) || reply.accepted !== true)) throw new Error('Buzz did not accept the request');
+    const read = args[1] === 'get' && (args[0] === 'users' || args[0] === 'channels');
+    if (!read && (!reply || typeof reply !== 'object' || !('accepted' in reply) || reply.accepted !== true)) {
+      throw new Error('Buzz did not accept the request');
+    }
     return reply;
   }
 
@@ -71,8 +75,16 @@ export default function ompBuzz(pi: ExtensionAPI) {
   function named(key: string, pick: (reply: unknown) => string | undefined, ...args: string[]) {
     let name = names.get(key);
     if (!name) {
-      name = buzz(leasedId ?? '', AbortSignal.timeout(NAME_LOOKUP_MS), ...args).then(pick)
-        .catch(() => { names.delete(key); return undefined; });
+      if (names.size >= MAX_CACHED_NAMES) {
+        const oldest = names.keys().next().value;
+        if (oldest !== undefined) names.delete(oldest);
+      }
+      const signal = AbortSignal.any([nameLookups.signal, AbortSignal.timeout(NAME_LOOKUP_MS)]);
+      const request = buzz(leasedId ?? '', signal, ...args).then(pick).catch(() => undefined);
+      name = request.then(found => {
+        if (found === undefined && names.get(key) === name) names.delete(key);
+        return found;
+      });
       names.set(key, name);
     }
     return name;
@@ -101,6 +113,9 @@ export default function ompBuzz(pi: ExtensionAPI) {
   function lease(ready: boolean) {
     const id = ready ? ctx?.sessionManager.getSessionId() : undefined;
     if (id === leasedId) return;
+    nameLookups.abort();
+    nameLookups = new AbortController();
+    names.clear();
     const release = revoke;
     ownerNotice?.abort();
     revoke = undefined;
@@ -114,7 +129,6 @@ export default function ompBuzz(pi: ExtensionAPI) {
 
   function teardown() {
     discard();
-    names.clear();
     ownerNotice?.abort();
     ownerNotice = undefined;
     try { lease(false); }
