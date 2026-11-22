@@ -21,14 +21,20 @@ const MAX_PENDING_AGE = 15 * 60 * 1000;
 
 
 export default function ompBuzz(pi: ExtensionAPI) {
-  pi.registerMessageRenderer('omp-buzz', message => {
+  pi.registerMessageRenderer('omp-buzz', (message, _options, theme) => {
     if (typeof message.content !== 'string') return undefined;
     try {
       const payload: unknown = JSON.parse(message.content.slice(message.content.lastIndexOf('\n') + 1));
       if (!payload || typeof payload !== 'object' || !('text' in payload) || typeof payload.text !== 'string' ||
           !('author' in payload) || typeof payload.author !== 'string' || !/^[a-f0-9]{64}$/.test(payload.author)) return undefined;
       const text = payload.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
-      return new pi.pi.Text(`Buzz · ${payload.author.slice(0, 8)}\n${text}`, 1, 0);
+      const card = new pi.pi.Container();
+      const background = (row: string) => theme.bg('customMessageBg', row);
+      const heading = theme.bold(theme.fg('customMessageLabel', '🐝 Buzz'));
+      const sender = theme.fg('muted', ` · ${payload.author.slice(0, 8)}`);
+      card.addChild(new pi.pi.Text(heading + sender, 1, 0, background));
+      card.addChild(new pi.pi.Text(text, 1, 0, background).setStyleFn(row => theme.fg('customMessageText', row)));
+      return card;
     } catch {
       return undefined;
     }
