@@ -22,6 +22,7 @@ function setup() {
   const handlers = new Map<string, (event: unknown, context: ExtensionContext) => void>();
   const calls: { args: string[]; signal?: AbortSignal; finish: (result: CliResult) => void }[] = [];
   const sent: Record<string, unknown>[] = [];
+  const notices: string[] = [];
   let now = 1_000_000;
   let sessionId = 'first';
   let nextTimer = 0;
@@ -30,7 +31,7 @@ function setup() {
     cwd: '/test-project', agent: { kind: 'main' }, mode: 'tui',
     sessionManager: { getSessionId: () => sessionId },
     sessionModes: { getState: () => ({ plan: { status: 'inactive' } }) },
-    ui: { notify() {}, setStatus() {}, onTerminalInput: () => () => {} },
+    ui: { notify: (message: string) => notices.push(message), setStatus() {}, onTerminalInput: () => () => {} },
     isIdle: () => true, hasPendingMessages: () => false,
     setTimeout(run: () => void, ms: number) {
       const id = ++nextTimer;
@@ -72,7 +73,8 @@ function setup() {
   event('session_start');
 
   return {
-    calls, sent,
+    calls, sent, notices,
+    connected() { relay.status('connected'); },
     receive(text: string) {
       const delivery: Delivery = {
         id: text, root: text, author, room, text, time: Math.floor(now / 1000) + 1,
@@ -97,6 +99,17 @@ function setup() {
     },
   };
 }
+
+test('auto-connect reports ready once without sending the owner a DM', () => {
+  const wake = setup();
+  try {
+    expect(wake.notices).toEqual([]);
+    wake.connected();
+    wake.connected();
+    expect(wake.notices).toEqual([expect.stringMatching(/^Buzz: .*0 pending; wakes enabled$/)]);
+    expect(wake.calls).toEqual([]);
+  } finally { wake.close(); }
+});
 
 test('queued wakes share lookups and retry only a failed name', async () => {
   const wake = setup();
