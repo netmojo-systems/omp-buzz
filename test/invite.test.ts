@@ -147,19 +147,30 @@ test('a paused listener stopped before admission recovers after the claim and st
   expect(result.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake\)$/);
 });
 
-test('claiming as an existing member keeps a healthy listener and its reply waits', async () => {
+test('claiming as an existing member keeps a healthy listener, and its reply wait still delivers', async () => {
+  const delivered: Delivery[] = [];
   const result = await run(`connect ${link}`, {
     startup: true,
     claim: { status: 200, body: { status: 'already_member' } },
     prepare: async listener => {
+      listener['discovered'] = true;
+      listener['rooms'].set(room, { dm: false, members: new Set([peer, listener.config.self]), since: seconds() - 60, updated: 0, eventId: '' });
       listener['status']('connected');
+      const forward = listener['callbacks'].delivery;
+      listener['callbacks'].delivery = value => { delivered.push(value); return forward(value); };
       await listener['peerWaits'].arm(room, root, [peer], 600);
     },
   });
   expect(result.notices).toContain(`invite-test is already a member of ${relay}.`);
   expect(result.started).toHaveBeenCalledTimes(1);
   expect(result.closed).not.toHaveBeenCalled();
-  expect(result.listener()['peerWaits'].match(`${room}/${root}`, peer, seconds())).toBe(true);
+  const listener = result.listener();
+  // An unmentioned, unwatched peer reply reaches the session only through the armed wait.
+  const id = 'f'.repeat(64);
+  listener['message']({ id, author: peer, time: seconds(), kind: 9, order: 0, room, root, reply: true, mention: false, text: 'answer' }, false);
+  expect(delivered).toEqual([expect.objectContaining({ id, reason: 'peer reply', canWake: true })]);
+  expect(listener['seen'].has(id)).toBe(true);
+  expect(listener['peerWaits'].size).toBe(0);
 });
 
 test('an oversized claim response is refused before parsing and does not connect', async () => {
