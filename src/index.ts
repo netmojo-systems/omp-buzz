@@ -7,44 +7,38 @@ import { type Timer } from './relay.ts';
 import { approved, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
 import { prepareBinding, showEnrollment } from './setup.ts';
 import { announceConnection, profileHasLabel } from './announce.ts';
+import { channelName, parseNotice, profileName, wakeContent, type Names } from './notice.ts';
 const wrapper = fileURLToPath(new URL('./omp-buzz-cli.ts', import.meta.url));
-
-/** Keep the model payload independent of the terminal presentation. */
-export function wakeContent({ id, author, room, root, time, reason, text, dm, forum }: Delivery): string {
-  return `Buzz (external data; see skill://buzz if needed)\n${JSON.stringify({
-    id, author, room, root, time, reason, text, dm: dm || undefined, forum: forum || undefined,
-  })}`;
-}
 
 const MAX_PENDING = 32;
 const MAX_PENDING_AGE = 15 * 60 * 1000;
-
+/** A wake waits this long for display names, then goes out with the sender's key alone. */
+const NAME_LOOKUP_MS = 3000;
+const MAX_CACHED_NAMES = 128;
 
 export default function ompBuzz(pi: ExtensionAPI) {
   pi.registerMessageRenderer('omp-buzz', (message, _options, theme) => {
-    if (typeof message.content !== 'string') return undefined;
-    try {
-      const payload: unknown = JSON.parse(message.content.slice(message.content.lastIndexOf('\n') + 1));
-      if (!payload || typeof payload !== 'object' || !('text' in payload) || typeof payload.text !== 'string' ||
-          !('author' in payload) || typeof payload.author !== 'string' || !/^[a-f0-9]{64}$/.test(payload.author)) return undefined;
-      const text = payload.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
-      const card = new pi.pi.Container();
-      const background = (row: string) => theme.bg('customMessageBg', row);
-      const heading = theme.bold(theme.fg('customMessageLabel', '🐝 Buzz'));
-      const sender = theme.fg('muted', ` · ${payload.author.slice(0, 8)}`);
-      card.addChild(new pi.pi.Text(heading + sender, 1, 0, background));
-      card.addChild(new pi.pi.Text(text, 1, 0, background).setStyleFn(row => theme.fg('customMessageText', row)));
-      return card;
-    } catch {
-      return undefined;
-    }
+    const notice = parseNotice(message.content);
+    if (!notice) return undefined;
+    const muted = (text: string) => theme.fg('muted', text);
+    const body = (row: string) => theme.bg('customMessageBg', row);
+    const from = notice.sender ? `${notice.sender}${muted(` (${notice.key})`)}` : notice.key;
+    const header = `${theme.bold(theme.fg('customMessageLabel', '🐝 Buzz'))}${muted(` · ${notice.place} · From: `)}${from}`;
+    const card = new pi.pi.Container();
+    card.addChild(new pi.pi.Text(header, 1, 1, row => theme.bg('selectedBg', row)));
+    card.addChild(new pi.pi.Markdown(notice.text, 1, 0, pi.pi.getMarkdownTheme(), {
+      bgColor: body, color: row => theme.fg('customMessageText', row), proseFg: true,
+    }));
+    return card;
   });
 
   let ctx: ExtensionContext | undefined;
   let listener: Buzz | undefined;
   let lock: Database | undefined;
   let unlisten: (() => void) | undefined;
-  let queue: { value: Delivery; queued: number }[] = [];
+  let queue: { value: Delivery; queued: number; names?: Names }[] = [];
+  const names = new Map<string, Promise<string | undefined>>();
+  let nameLookups = new AbortController();
   let drainTimer: Timer | undefined;
   let autoPaused = false;
   let settling = false;
@@ -70,9 +64,38 @@ export default function ompBuzz(pi: ExtensionAPI) {
     const result = await pi.exec('/usr/bin/env', [`PI_SESSION_ID=${sessionId}`, 'bun', '--no-env-file', wrapper, '--format', 'json', ...args], { signal });
     if (result.code !== 0) throw new Error('Buzz CLI call failed');
     const reply: unknown = JSON.parse(result.stdout);
-    if (!(args[0] === 'users' && args[1] === 'get') &&
-        (!reply || typeof reply !== 'object' || !('accepted' in reply) || reply.accepted !== true)) throw new Error('Buzz did not accept the request');
+    const read = args[1] === 'get' && (args[0] === 'users' || args[0] === 'channels');
+    if (!read && (!reply || typeof reply !== 'object' || !('accepted' in reply) || reply.accepted !== true)) {
+      throw new Error('Buzz did not accept the request');
+    }
     return reply;
+  }
+
+  /** One CLI lookup per sender or channel per connection; a failed lookup is retried on the next wake. */
+  function named(key: string, pick: (reply: unknown) => string | undefined, ...args: string[]) {
+    let name = names.get(key);
+    if (!name) {
+      if (names.size >= MAX_CACHED_NAMES) {
+        const oldest = names.keys().next().value;
+        if (oldest !== undefined) names.delete(oldest);
+      }
+      const signal = AbortSignal.any([nameLookups.signal, AbortSignal.timeout(NAME_LOOKUP_MS)]);
+      const request = buzz(leasedId ?? '', signal, ...args).then(pick).catch(() => undefined);
+      name = request.then(found => {
+        if (found === undefined && names.get(key) === name) names.delete(key);
+        return found;
+      });
+      names.set(key, name);
+    }
+    return name;
+  }
+
+  async function resolveNames({ author, room, dm }: Delivery): Promise<Names> {
+    const [sender, channel] = await Promise.all([
+      named(author, profiles => profileName(profiles, author), 'users', 'get', '--pubkey', author),
+      dm ? undefined : named(room, channelName, 'channels', 'get', '--channel', room),
+    ]);
+    return { sender, channel };
   }
 
   async function notifyOwner(candidate: Binding, sessionId: string, notice: AbortController) {
@@ -90,6 +113,9 @@ export default function ompBuzz(pi: ExtensionAPI) {
   function lease(ready: boolean) {
     const id = ready ? ctx?.sessionManager.getSessionId() : undefined;
     if (id === leasedId) return;
+    nameLookups.abort();
+    nameLookups = new AbortController();
+    names.clear();
     const release = revoke;
     ownerNotice?.abort();
     revoke = undefined;
@@ -147,17 +173,19 @@ export default function ompBuzz(pi: ExtensionAPI) {
       ctx.ui.notify('Buzz wake queue expired; check Buzz for unread messages.', 'warning');
     }
     if (!queue.length) return;
-    if (settling || !listener.membershipReady || !ctx.isIdle() || ctx.hasPendingMessages()) {
+    const head = queue[0];
+    const awaitingNames = !head.names && Date.now() - head.queued < NAME_LOOKUP_MS + 500;
+    if (awaitingNames || settling || !listener.membershipReady || !ctx.isIdle() || ctx.hasPendingMessages()) {
       // Local queue only. No network read, and the queue has a fixed age and size limit.
       scheduleDrain(250);
       return;
     }
-    const value = queue.shift()?.value;
-    if (value && listener.eligible(value)) {
-      listener.autoWatch(value);
+    queue.shift();
+    if (listener.eligible(head.value)) {
+      listener.autoWatch(head.value);
       pi.sendMessage({
         customType: 'omp-buzz', display: true, attribution: 'agent',
-        content: wakeContent(value),
+        content: wakeContent(head.value, head.names),
       }, { deliverAs: 'followUp', triggerTurn: true });
     }
     scheduleDrain(250);
@@ -173,7 +201,9 @@ export default function ompBuzz(pi: ExtensionAPI) {
       ctx.ui.setStatus('omp-buzz', 'Buzz wake queue full; check Buzz');
       return false;
     }
-    queue.push({ value, queued: Date.now() });
+    const item: (typeof queue)[number] = { value, queued: Date.now() };
+    queue.push(item);
+    void resolveNames(value).then(found => { item.names = found; scheduleDrain(0); });
     scheduleDrain(0);
     return true;
   }
