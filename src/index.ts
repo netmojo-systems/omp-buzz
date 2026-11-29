@@ -6,6 +6,7 @@ import { Buzz, type Delivery } from './buzz.ts';
 import { type Timer } from './relay.ts';
 import { approved, BuzzIdentityInUseError, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
 import { askForInvite, claimInvite, parseInvite, prepareBinding, showEnrollment } from './setup.ts';
+import { rememberProject } from './discovery.ts';
 import { announceConnection, profileHasLabel } from './announce.ts';
 import { channelName, parseNotice, profileName, wakeContent, type Names } from './notice.ts';
 const wrapper = fileURLToPath(new URL('./omp-buzz-cli.ts', import.meta.url));
@@ -294,6 +295,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
         },
       });
       listener.start();
+      if (root) rememberProject(root);
       return 'Connecting to Buzz; check /buzz status.';
     } catch (error) {
       key.secret.fill(0);
@@ -372,6 +374,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
         }
         try {
           saveLabel(root, active, label);
+          rememberProject(root);
         } catch {
           context.ui.notify('The Buzz display name changed, but the project label could not be saved. Check .omp/buzz.json.', 'warning');
         }

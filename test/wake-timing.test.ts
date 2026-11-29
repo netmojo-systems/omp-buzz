@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent';
 import { z } from 'zod';
 import * as bindings from '../src/binding.ts';
+import * as discovery from '../src/discovery.ts';
 import { Buzz, type Delivery } from '../src/buzz.ts';
 import ompBuzz from '../src/index.ts';
 
@@ -71,6 +72,7 @@ function setup({ noBuzz = false, approved = true } = {}) {
   spyOn(bindings, 'approved').mockReturnValue(approved);
   spyOn(bindings, 'readKey').mockReturnValue({ secret: Buffer.alloc(32), agent: identity.agent });
   spyOn(bindings, 'claim').mockImplementation(() => new Database(':memory:'));
+  spyOn(discovery, 'rememberProject').mockImplementation(() => {});
   spyOn(bindings, 'publishLease').mockReturnValue(() => {});
   spyOn(Date, 'now').mockImplementation(() => now);
   ompBuzz(pi);

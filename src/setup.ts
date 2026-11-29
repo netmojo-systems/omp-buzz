@@ -5,7 +5,8 @@ import { hostname } from 'node:os';
 import { basename } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { approve, approved, keyPath, loadBinding, readKey, relayUrl, saveBinding, saveKey, type Binding } from './binding.ts';
-import { label } from './notice.ts';
+import { folderChoice, freshName, identityChoices, rememberProject, type IdentityChoice } from './discovery.ts';
+import { label, printable } from './notice.ts';
 import { hexKey, seconds } from './relay.ts';
 
 export interface Invite { relay: string; code: string }
@@ -106,6 +107,45 @@ export async function showEnrollment(ctx: ExtensionContext, binding: Binding): P
   ].join('\n'));
 }
 
+const oneLine = (text: string) => printable(text).replace(/\s+/g, ' ');
+
+async function askToCreate(ctx: ExtensionContext, root: string, suggested: string): Promise<boolean | undefined> {
+  ctx.ui.notify(`No Buzz identity is linked to ${oneLine(root)}.\nSuggested display name: ${suggested}`, 'info');
+  for (;;) {
+    const answer = (await ctx.ui.input('Create a new Buzz identity for this project? [Y/n]'))?.trim().toLowerCase();
+    if (answer === undefined) return;
+    if (answer === '' || answer === 'y' || answer === 'yes') return true;
+    if (answer === 'n' || answer === 'no') return false;
+    ctx.ui.notify('Enter Y to create an identity, n to use an existing one, or Esc to cancel.', 'info');
+  }
+}
+
+async function pickIdentity(ctx: ExtensionContext): Promise<IdentityChoice | undefined> {
+  const choices = identityChoices();
+  const search = 'Search by label, key name, public key, or project folder…';
+  let matches = choices;
+  for (;;) {
+    if (matches.length) {
+      const rows = matches.map(({ name, label: display, agent, root }) =>
+        `${display ? `${oneLine(display)} · ` : ''}${name} · ${agent.slice(0, 12)}…${root ? ` · ${oneLine(root)}` : ''}`);
+      const row = await ctx.ui.select('Use an existing Buzz identity', [search, ...rows]);
+      if (row === undefined) return;
+      if (row !== search) return matches[rows.indexOf(row)];
+    }
+    const input = (await ctx.ui.input('Buzz identity: label, key name, public key, or project folder (Enter to list all)'))?.trim();
+    if (input === undefined) return;
+    const term = input.toLowerCase();
+    matches = term ? choices.filter(choice =>
+      [choice.label, choice.name, choice.agent].some(field => field?.toLowerCase().includes(term))) : choices;
+    const folder = input ? folderChoice(input) : undefined;
+    if (folder && !matches.some(choice => choice.root === folder.root && choice.agent === folder.agent && choice.name === folder.name)) {
+      matches.unshift(folder);
+    }
+    if (matches.length === 1 && input) return matches[0];
+    if (!matches.length && !await ctx.ui.confirm('No matching Buzz identity', 'Search again? Choose No or Esc to cancel.')) return;
+  }
+}
+
 /** Load or create the project binding. With an invite relay, skip the relay prompt and the enrollment dialog. */
 export async function prepareBinding(ctx: ExtensionContext, root: string, name: string, inviteRelay?: string): Promise<Binding | undefined> {
   const existing = loadBinding(root);
@@ -130,28 +170,40 @@ export async function prepareBinding(ctx: ExtensionContext, root: string, name: 
   const owner = (await ctx.ui.input('Buzz owner public key (hex)'))?.trim().toLowerCase();
   if (owner === undefined) return;
   if (!hexKey.test(owner)) throw new Error('Use a 64-character hex owner public key.');
-  const defaultLabel = `${hostname().split('.')[0]}/${basename(root)}`;
-  const displayName = await ctx.ui.input('Buzz display name (Enter for default)', defaultLabel);
+  const defaultLabel = oneLine(`${hostname().split('.')[0]}/${basename(root)}`);
+  let selected: IdentityChoice | undefined;
+  let reuse: boolean;
+  if (name) {
+    reuse = existsSync(keyPath(name));
+  } else {
+    const create = await askToCreate(ctx, root, defaultLabel);
+    if (create === undefined) return;
+    reuse = !create;
+    if (create) name = freshName(defaultLabel);
+    else {
+      selected = await pickIdentity(ctx);
+      if (!selected) return;
+      name = selected.name;
+    }
+  }
+  const suggested = selected?.label ? oneLine(selected.label) : defaultLabel;
+  const displayName = await ctx.ui.input('Buzz display name (Enter for default)', suggested);
   if (displayName === undefined) return;
-  const label = displayName.trim() || defaultLabel;
-  const action = await ctx.ui.select('Buzz identity', ['Select existing key', 'Create key']);
-  if (!action) return;
-  const chosen = name || (await ctx.ui.input('Buzz identity name'))?.trim();
-  if (!chosen) return;
-  const path = keyPath(chosen);
-  const reuse = action === 'Select existing key' || existsSync(path);
-  const key = reuse ? readKey(chosen) : undefined;
+  const display = displayName.trim() || suggested;
+  const key = reuse ? readKey(name) : undefined;
   const secret = key?.secret ?? generateSecretKey();
   let binding: Binding;
   try {
     const agent = key?.agent ?? getPublicKey(secret);
+    if (selected && agent !== selected.agent) throw new Error('The local Buzz key does not match the selected identity.');
     if (agent === owner) throw new Error('Use a dedicated agent key, not the owner key.');
-    binding = { name: chosen, relay, agent, owner, label };
+    binding = { name, relay, agent, owner, label: display };
     const operation = reuse ? 'Use existing' : 'Create';
-    if (!await ctx.ui.confirm('Approve Buzz binding?', `${operation} identity ${chosen}\nDisplay name: ${label}\n${root}\n${relay}\nAgent: ${agent}\nOwner: ${owner}`)) return;
-    if (!reuse) saveKey(chosen, secret, agent);
+    if (!await ctx.ui.confirm('Approve Buzz binding?', `${operation} identity ${name}\nDisplay name: ${oneLine(display)}\n${oneLine(root)}\n${relay}\nAgent: ${agent}\nOwner: ${owner}`)) return;
+    if (!reuse) saveKey(name, secret, agent);
     saveBinding(root, binding);
     approve(root, binding);
+    rememberProject(root);
   } finally { secret.fill(0); }
   if (inviteRelay) return binding;
   await showEnrollment(ctx, binding);
