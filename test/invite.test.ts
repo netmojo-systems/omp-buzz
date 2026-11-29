@@ -26,22 +26,28 @@ interface Options {
   claim?: { status: number; body: Record<string, unknown> };
   /** Act on the startup listener before the command runs. */
   prepare?: (listener: Buzz, command: (args: string) => Promise<void>) => unknown;
+  /** Extra text-prompt answers by title; `undefined` dismisses that prompt. */
+  answers?: Record<string, string | undefined>;
+  /** Answer to "Continue without an invite?"; other confirmations approve. */
+  continueWithoutInvite?: boolean;
 }
 
 afterEach(() => mock.restore());
 
 /** Run `/buzz <args>` against the extension with the relay's claim response stubbed. */
-async function run(args: string, { bound = true, startup = false, claim = { status: 200, body: { status: 'joined' } }, prepare }: Options = {}) {
+async function run(args: string, { bound = true, startup = false, claim = { status: 200, body: { status: 'joined' } }, prepare, answers: extra = {}, continueWithoutInvite = true }: Options = {}) {
   const secret = Buffer.alloc(32, 1);
   const existing = { name: 'invite-test', relay, agent: getPublicKey(secret), owner };
   let saved: { secret: Buffer; agent: string } | undefined = bound ? { secret, agent: existing.agent } : undefined;
   const notices: string[] = [];
   const prompts: string[] = [];
   let editorOpened = false;
-  const answers: Record<string, string> = {
+  const confirms: string[] = [];
+  const answers: Record<string, string | undefined> = {
     'Buzz owner public key (hex)': owner,
     'Buzz display name (Enter for default)': 'Invite Test',
     'Buzz identity name': `invite-test-${process.pid}-${Date.now()}`,
+    ...extra,
   };
   const ctx = {
     cwd: '/test-project', agent: { kind: 'main' }, mode: 'tui',
@@ -51,7 +57,7 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
       notify: (message: string) => notices.push(message), setStatus() {}, onTerminalInput: () => () => {},
       input: async (title: string) => { prompts.push(title); return answers[title]; },
       select: async () => 'Create key',
-      confirm: async () => true,
+      confirm: async (title: string) => { confirms.push(title); return title === 'Continue without an invite?' ? continueWithoutInvite : true; },
       editor: async () => { editorOpened = true; },
     },
     isIdle: () => true, hasPendingMessages: () => false,
@@ -82,7 +88,7 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
   spyOn(bindings, 'approved').mockReturnValue(true);
   spyOn(bindings, 'approve').mockImplementation(() => {});
   const saveBinding = spyOn(bindings, 'saveBinding').mockImplementation(() => {});
-  spyOn(bindings, 'saveKey').mockImplementation((_name, key, agent) => { saved = { secret: Buffer.from(key), agent }; });
+  const saveKey = spyOn(bindings, 'saveKey').mockImplementation((_name, key, agent) => { saved = { secret: Buffer.from(key), agent }; });
   spyOn(bindings, 'readKey').mockImplementation(() => ({ secret: Buffer.from(saved!.secret), agent: saved!.agent }));
   spyOn(bindings, 'claim').mockImplementation(() => new Database(':memory:'));
   spyOn(bindings, 'publishLease').mockReturnValue(() => {});
@@ -95,7 +101,7 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
   handlers.get('session_start')!({ type: 'session_start' }, ctx);
   if (prepare) await prepare(listener!, next => command!(next, ctx));
   await command!(args, ctx);
-  return { notices, prompts, editorOpened, requests, started, closed, saveBinding, sent, listener: () => listener!, agent: () => saved?.agent };
+  return { notices, prompts, confirms, editorOpened, requests, started, closed, saveBinding, saveKey, sent, listener: () => listener!, agent: () => saved?.agent };
 }
 
 test('parseInvite takes the relay and code from an HTTPS invite link', () => {
@@ -208,5 +214,50 @@ test('a new binding takes its relay from the invite and skips the enrollment dia
   expect(result.saveBinding.mock.calls[0][1]).toMatchObject({ relay, owner, agent: result.agent(), label: 'Invite Test' });
   expect(result.editorOpened).toBe(false);
   expect(result.requests).toHaveLength(1);
+  expect(result.started).toHaveBeenCalledTimes(1);
+});
+
+const invitePrompt = 'Buzz invite link (Enter to continue without one)';
+const relayPrompt = 'Buzz relay HTTPS or WSS URL';
+
+test('first-time setup claims an invite entered at the prompt, without asking for the relay', async () => {
+  const result = await run('connect', { bound: false, answers: { [invitePrompt]: ` ${link} ` } });
+  expect(result.prompts[0]).toBe(invitePrompt);
+  expect(result.prompts).not.toContain(relayPrompt);
+  expect(result.saveBinding.mock.calls[0][1]).toMatchObject({ relay });
+  expect(result.requests).toHaveLength(1);
+  expect(JSON.parse(await result.requests[0].text())).toEqual({ code: 'v2.abc_DEF-123' });
+  expect(result.notices).toContain(`Joined ${relay} with the invite.`);
+  expect(result.started).toHaveBeenCalledTimes(1);
+});
+
+test('first-time setup without an invite continues to the relay prompt once confirmed', async () => {
+  const result = await run('connect', { bound: false, answers: { [invitePrompt]: '', [relayPrompt]: 'https://relay.test.invalid' } });
+  expect(result.confirms[0]).toBe('Continue without an invite?');
+  expect(result.prompts.slice(0, 2)).toEqual([invitePrompt, relayPrompt]);
+  expect(result.saveBinding.mock.calls[0][1]).toMatchObject({ relay });
+  // As before invites existed: show the public key for the operator and wait for a later /buzz connect.
+  expect(result.editorOpened).toBe(true);
+  expect(result.requests).toHaveLength(0);
+  expect(result.started).not.toHaveBeenCalled();
+});
+
+test('first-time setup cancels when the user declines to continue without an invite or dismisses the prompt', async () => {
+  for (const options of [{ answers: { [invitePrompt]: '' }, continueWithoutInvite: false }, { answers: { [invitePrompt]: undefined } }]) {
+    const result = await run('connect', { bound: false, ...options });
+    expect(result.prompts).toEqual([invitePrompt]);
+    expect(result.saveKey).not.toHaveBeenCalled();
+    expect(result.saveBinding).not.toHaveBeenCalled();
+    expect(result.requests).toHaveLength(0);
+    expect(result.started).not.toHaveBeenCalled();
+    mock.restore();
+  }
+});
+
+test('a bound project is not asked for an invite', async () => {
+  const result = await run('connect');
+  expect(result.prompts).toEqual([]);
+  expect(result.confirms).not.toContain('Continue without an invite?');
+  expect(result.requests).toHaveLength(0);
   expect(result.started).toHaveBeenCalledTimes(1);
 });

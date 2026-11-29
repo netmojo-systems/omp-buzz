@@ -8,12 +8,24 @@ import { approve, approved, keyPath, loadBinding, readKey, relayUrl, saveBinding
 import { label } from './notice.ts';
 import { hexKey, seconds } from './relay.ts';
 
+export interface Invite { relay: string; code: string }
+
 /** Split a Buzz invite link (`https://relay.example/invite/<code>`) into its relay and code. */
-export function parseInvite(link: string) {
+export function parseInvite(link: string): Invite {
   const url = new URL(link);
   const code = url.pathname.match(/^\/invite\/([^/]+)\/?$/)?.[1];
   if (url.protocol !== 'https:' || !code) throw new Error('Use a Buzz invite link like https://relay.example/invite/v2.…');
   return { relay: relayUrl(url.origin).href, code };
+}
+
+/** First-time setup offers an invite. `undefined` cancels setup; `null` continues without an invite. */
+export async function askForInvite(ctx: ExtensionContext): Promise<Invite | null | undefined> {
+  const link = (await ctx.ui.input('Buzz invite link (Enter to continue without one)'))?.trim();
+  if (link === undefined) return;
+  if (link) return parseInvite(link);
+  const proceed = await ctx.ui.confirm('Continue without an invite?',
+    "Without an invite, a relay operator must add this agent's public key to the Buzz server before it can connect. Continue?");
+  return proceed ? null : undefined;
 }
 
 /** The claim result is a few short fields; refuse anything larger before parsing it. */

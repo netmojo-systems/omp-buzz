@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Buzz, type Delivery } from './buzz.ts';
 import { type Timer } from './relay.ts';
 import { approved, BuzzIdentityInUseError, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
-import { claimInvite, parseInvite, prepareBinding, showEnrollment } from './setup.ts';
+import { askForInvite, claimInvite, parseInvite, prepareBinding, showEnrollment } from './setup.ts';
 import { announceConnection, profileHasLabel } from './announce.ts';
 import { channelName, parseNotice, profileName, wakeContent, type Names } from './notice.ts';
 const wrapper = fileURLToPath(new URL('./omp-buzz-cli.ts', import.meta.url));
@@ -393,7 +393,12 @@ export default function ompBuzz(pi: ExtensionAPI) {
             if (!candidate) throw new Error('No Buzz identity bound to this project. Run /buzz connect first.');
             await showEnrollment(context, candidate);
           } else {
-            const invite = link ? parseInvite(link) : undefined;
+            let invite = link ? parseInvite(link) : undefined;
+            if (!link && !loadBinding(root)) {
+              const offered = await askForInvite(context);
+              if (offered === undefined) return;
+              invite = offered ?? undefined;
+            }
             const candidate = await prepareBinding(context, root, names[0] ?? '', invite?.relay);
             // connect() retries a listener the relay stopped before admission and leaves a healthy one alone.
             if (candidate && invite) context.ui.notify(await claimInvite(candidate, invite.code), 'info');
