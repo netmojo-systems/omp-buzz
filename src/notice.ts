@@ -13,8 +13,8 @@ export const printable = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f
 const field = (value: unknown, name: string): unknown =>
   value !== null && typeof value === 'object' && name in value ? (value as Record<string, unknown>)[name] : undefined;
 
-/** A name fits on the header row: one line, bounded, no control characters. */
-function label(value: unknown): string | undefined {
+/** A name or relay-supplied status fits on one row: one line, bounded, no control characters. */
+export function label(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   return printable(value).replace(/\s+/g, ' ').trim().slice(0, 64) || undefined;
 }

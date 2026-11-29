@@ -5,6 +5,7 @@ import { hostname } from 'node:os';
 import { basename } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { approve, approved, keyPath, loadBinding, readKey, relayUrl, saveBinding, saveKey, type Binding } from './binding.ts';
+import { label } from './notice.ts';
 import { hexKey, seconds } from './relay.ts';
 
 /** Split a Buzz invite link (`https://relay.example/invite/<code>`) into its relay and code. */
@@ -65,7 +66,8 @@ export async function claimInvite(binding: Binding, code: string): Promise<strin
   const result = await cappedJson(response);
   if (response.ok && result.status === 'joined') return `Joined ${binding.relay} with the invite.`;
   if (response.ok && result.status === 'already_member') return `${binding.name} is already a member of ${binding.relay}.`;
-  throw new Error(`The relay refused the invite: ${typeof result.error === 'string' ? result.error : `HTTP ${response.status}`}.`);
+  // Any relay can sit behind an invite link, so its error text is untrusted terminal output.
+  throw new Error(`The relay refused the invite: ${label(result.error) ?? `HTTP ${response.status}`}.`);
 }
 
 /** Show only public binding data; dismissing or editing the dialog has no effect. */

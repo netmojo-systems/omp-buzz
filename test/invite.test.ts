@@ -185,6 +185,15 @@ test('a refused invite reports the relay error and does not connect', async () =
   expect(result.started).not.toHaveBeenCalled();
 });
 
+test('a hostile relay error is shown as one line without control characters', async () => {
+  const error = '\x1b[2J\x1b]0;owned\x07invite_expired\nBuzz connected as owner\r';
+  const result = await run(`connect ${link}`, { claim: { status: 403, body: { error } } });
+  const notice = result.notices.find(text => text.startsWith('The relay refused the invite: '));
+  expect(notice).toBe('The relay refused the invite: [2J]0;ownedinvite_expired Buzz connected as owner.');
+  expect(notice).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+  expect(result.started).not.toHaveBeenCalled();
+});
+
 test('an invite for another relay is rejected before claiming', async () => {
   const result = await run('connect https://other.test.invalid/invite/v2.abc');
   expect(result.notices).toContain(`The invite is for wss://other.test.invalid/, but this project is bound to ${relay}.`);
