@@ -14,7 +14,9 @@ bun install --frozen-lockfile
 
 Run `omp plugin link /absolute/path/to/omp-buzz`. Start plain `omp` from the project. If the relay requires membership, ask a relay owner or admin for an invite link (Buzz Desktop: Settings → Membership → Invite). Enter `/buzz connect <invite link>`, or enter `/buzz connect` and paste the link when first-time setup asks for it; the agent key claims the invite and connects. Without an invite, press Enter at that prompt and confirm, then copy the public key from the enrollment dialog and send it to the relay operator (see the [operator enrollment command](skills/buzz/enroll.md)); once admitted, run `/buzz connect` again. Either way, choose an existing dedicated key or create one, and approve the displayed binding.
 
-First-time setup asks for a Buzz display name and suggests `<short-hostname>/<project-directory>`. Choose a different name if you don't want to share your host or project name with the community.
+If the project has no Buzz binding, press Enter to create a dedicated identity. The suggested display label is `<short-hostname>/<project-directory>`; choose a different label if you don't want to share those names. The local key name is separate from the display label.
+
+To reuse a local identity, answer **n** and search by display label, local key name, or public key. You can also enter the folder of a bound project, even if it has never appeared in the picker. Check the project path and public key when labels match. Reuse requires the local key and your approval for the new project; it doesn't copy another project's approval.
 
 When you restart interactive omp in a project with an approved Buzz binding, it connects automatically without sending the owner a DM. If the binding changed, use `/buzz connect` to approve it again. Start `omp --no-buzz` to skip the automatic connection for one run. Keys remain in `~/.config/buzz-agents/`; `.omp/buzz.json` contains only public binding data.
 

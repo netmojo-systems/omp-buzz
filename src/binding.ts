@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { constants, closeSync, mkdirSync, openSync, fstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, appendFileSync } from 'node:fs';
+import { constants, closeSync, mkdirSync, openSync, fstatSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { getPublicKey } from 'nostr-tools/pure';
@@ -9,7 +9,7 @@ import { hexKey } from './relay.ts';
 
 export interface Binding { name: string; relay: string; agent: string; owner: string; label?: string }
 export const state = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'omp-buzz');
-const keyDir = join(homedir(), '.config', 'buzz-agents');
+export const keyDir = join(homedir(), '.config', 'buzz-agents');
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
 function git(cwd: string, ...args: string[]) {
@@ -60,8 +60,17 @@ export function parseBinding(raw: string): Binding {
 }
 const bindingFile = (root: string) => join(root, '.omp', 'buzz.json');
 export function loadBinding(root: string) {
-  try { return parseBinding(readFileSync(bindingFile(root), 'utf8')); }
-  catch (error) { if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined; throw error; }
+  const path = bindingFile(root);
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK); }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && !lstatSync(path, { throwIfNoEntry: false })) return;
+    throw error;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error('Buzz project binding is not a regular file.');
+    return parseBinding(readFileSync(fd, 'utf8'));
+  } finally { closeSync(fd); }
 }
 export function saveBinding(root: string, value: Binding) {
   let gitRoot: string | undefined;

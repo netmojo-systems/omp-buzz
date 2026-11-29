@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent';
 import { getPublicKey, verifyEvent, type Event } from 'nostr-tools/pure';
 import { z } from 'zod';
 import * as bindings from '../src/binding.ts';
+import * as discovery from '../src/discovery.ts';
 import { Buzz, type Delivery } from '../src/buzz.ts';
 import ompBuzz from '../src/index.ts';
 import { seconds } from '../src/relay.ts';
@@ -46,7 +47,6 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
   const answers: Record<string, string | undefined> = {
     'Buzz owner public key (hex)': owner,
     'Buzz display name (Enter for default)': 'Invite Test',
-    'Buzz identity name': `invite-test-${process.pid}-${Date.now()}`,
     ...extra,
   };
   const ctx = {
@@ -55,8 +55,10 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
     sessionModes: { getState: () => ({ plan: { status: 'inactive' } }) },
     ui: {
       notify: (message: string) => notices.push(message), setStatus() {}, onTerminalInput: () => () => {},
-      input: async (title: string) => { prompts.push(title); return answers[title]; },
-      select: async () => 'Create key',
+      input: async (title: string) => {
+        prompts.push(title);
+        return title.startsWith('Create a new Buzz identity') ? '' : answers[title];
+      },
       confirm: async (title: string) => { confirms.push(title); return title === 'Continue without an invite?' ? continueWithoutInvite : true; },
       editor: async () => { editorOpened = true; },
     },
@@ -91,6 +93,8 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
   const saveKey = spyOn(bindings, 'saveKey').mockImplementation((_name, key, agent) => { saved = { secret: Buffer.from(key), agent }; });
   spyOn(bindings, 'readKey').mockImplementation(() => ({ secret: Buffer.from(saved!.secret), agent: saved!.agent }));
   spyOn(bindings, 'claim').mockImplementation(() => new Database(':memory:'));
+  spyOn(discovery, 'rememberProject').mockImplementation(() => {});
+  spyOn(discovery, 'freshName').mockReturnValue('invite-test-new');
   spyOn(bindings, 'publishLease').mockReturnValue(() => {});
   const requests: Request[] = [];
   spyOn(globalThis, 'fetch').mockImplementation((async (input: string | URL | Request, init?: RequestInit) => {
