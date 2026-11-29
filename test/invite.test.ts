@@ -242,6 +242,16 @@ test('first-time setup without an invite continues to the relay prompt once conf
   expect(result.started).not.toHaveBeenCalled();
 });
 
+test('a link without a scheme at the prompt shows the invite link error and saves nothing', async () => {
+  const result = await run('connect', { bound: false, answers: { [invitePrompt]: 'relay.test.invalid/invite/v2.abc' } });
+  expect(result.notices).toEqual(['Use a Buzz invite link like https://relay.example/invite/v2.…']);
+  expect(result.prompts).toEqual([invitePrompt]);
+  expect(result.saveKey).not.toHaveBeenCalled();
+  expect(result.saveBinding).not.toHaveBeenCalled();
+  expect(result.requests).toHaveLength(0);
+  expect(result.started).not.toHaveBeenCalled();
+});
+
 test('first-time setup cancels when the user declines to continue without an invite or dismisses the prompt', async () => {
   for (const options of [{ answers: { [invitePrompt]: '' }, continueWithoutInvite: false }, { answers: { [invitePrompt]: undefined } }]) {
     const result = await run('connect', { bound: false, ...options });

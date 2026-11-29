@@ -12,9 +12,9 @@ export interface Invite { relay: string; code: string }
 
 /** Split a Buzz invite link (`https://relay.example/invite/<code>`) into its relay and code. */
 export function parseInvite(link: string): Invite {
-  const url = new URL(link);
-  const code = url.pathname.match(/^\/invite\/([^/]+)\/?$/)?.[1];
-  if (url.protocol !== 'https:' || !code) throw new Error('Use a Buzz invite link like https://relay.example/invite/v2.…');
+  const url = URL.parse(link);
+  const code = url?.pathname.match(/^\/invite\/([^/]+)\/?$/)?.[1];
+  if (url?.protocol !== 'https:' || !code) throw new Error('Use a Buzz invite link like https://relay.example/invite/v2.…');
   return { relay: relayUrl(url.origin).href, code };
 }
 
