@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Buzz, type Delivery } from './buzz.ts';
 import { type Timer } from './relay.ts';
 import { approved, BuzzIdentityInUseError, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
-import { prepareBinding, showEnrollment } from './setup.ts';
+import { askForInvite, claimInvite, parseInvite, prepareBinding, showEnrollment } from './setup.ts';
 import { announceConnection, profileHasLabel } from './announce.ts';
 import { channelName, parseNotice, profileName, wakeContent, type Names } from './notice.ts';
 const wrapper = fileURLToPath(new URL('./omp-buzz-cli.ts', import.meta.url));
@@ -381,7 +381,10 @@ export default function ompBuzz(pi: ExtensionAPI) {
         if (changing) { context.ui.notify('A Buzz setup operation is in progress.', 'warning'); return; }
         changing = true;
         try {
-          if (!root || words.length > (command === 'connect' ? 1 : 0)) throw new Error(`Usage: /buzz ${command}${command === 'connect' ? ' [name]' : ''}`);
+          const usage = `Usage: /buzz ${command}${command === 'connect' ? ' [name] [invite link]' : ''}`;
+          const link = command === 'connect' ? words.find((word) => word.includes(':')) : undefined;
+          const names = words.filter((word) => word !== link);
+          if (!root || names.length > (command === 'connect' ? 1 : 0)) throw new Error(usage);
           if (command === 'disconnect') {
             teardown();
             context.ui.notify('Disconnected from Buzz.', 'info');
@@ -390,7 +393,15 @@ export default function ompBuzz(pi: ExtensionAPI) {
             if (!candidate) throw new Error('No Buzz identity bound to this project. Run /buzz connect first.');
             await showEnrollment(context, candidate);
           } else {
-            const candidate = await prepareBinding(context, root, words[0] ?? '');
+            let invite = link ? parseInvite(link) : undefined;
+            if (!link && !loadBinding(root)) {
+              const offered = await askForInvite(context);
+              if (offered === undefined) return;
+              invite = offered ?? undefined;
+            }
+            const candidate = await prepareBinding(context, root, names[0] ?? '', invite?.relay);
+            // connect() retries a listener the relay stopped before admission and leaves a healthy one alone.
+            if (candidate && invite) context.ui.notify(await claimInvite(candidate, invite.code), 'info');
             if (candidate) context.ui.notify(connect(context, candidate, 'command'), 'info');
           }
         } catch (error) {
@@ -414,7 +425,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
           context.ui.notify(inPlan() ? 'Buzz remains notify-only in plan mode.' : 'Buzz will handle new messages without replaying paused wakes.', 'info');
           break;
         case 'reconnect': listener.reconnect(); break;
-        default: context.ui.notify('Usage: /buzz connect [name]|enrollment|label <display name>|disconnect|status|pause|resume|reconnect', 'info');
+        default: context.ui.notify('Usage: /buzz connect [name] [invite link]|enrollment|label <display name>|disconnect|status|pause|resume|reconnect', 'info');
       }
     },
   });
