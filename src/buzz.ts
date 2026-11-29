@@ -139,6 +139,7 @@ export class Buzz {
   private discovered = false;
   private noticesReady = false;
   private state = 'starting';
+  private halted = false;
   private gap?: string;
   private grantChecks = 0;
 
@@ -161,6 +162,9 @@ export class Buzz {
   }
 
   get membershipReady(): boolean { return this.discovered; }
+
+  /** True after a terminal failure stopped retries; only `reconnect()` restarts the connection. */
+  get stopped(): boolean { return this.halted; }
 
   start(): void { void this.connect(); }
 
@@ -295,6 +299,7 @@ export class Buzz {
     this.resetConnection();
     if (this.lifetime.signal.aborted) return;
     if (terminal) {
+      this.halted = true;
       this.peerWaits.clear('Buzz authentication failed; the reply wait was cancelled.');
       this.status(`${reason}; stopped (use /buzz reconnect)`, true);
       return;
@@ -308,6 +313,7 @@ export class Buzz {
     this.retry?.();
     this.retry = undefined;
     this.failures = 0;
+    this.halted = false;
     if (this.relay) this.disconnected('Reconnecting', false);
     else if (this.state !== 'connecting') this.start();
   }

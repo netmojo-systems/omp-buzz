@@ -50,6 +50,8 @@ export default function ompBuzz(pi: ExtensionAPI) {
   let revoke: (() => void) | undefined;
   let changing = false;
   let ownerNotice: AbortController | undefined;
+  /** What to report when the listener next reaches `connected`: nothing, the status, or the status and an owner DM. */
+  let report: 'tool' | 'startup' | 'command' = 'tool';
 
   function showStatus(context: ExtensionContext) {
     if (!listener) {
@@ -142,6 +144,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
       binding = undefined;
       binary = undefined;
       autoPaused = settling = false;
+      report = 'tool';
       suppressUntil = 0;
       ctx?.ui.setStatus('omp-buzz', undefined);
       ctx = undefined;
@@ -236,10 +239,16 @@ export default function ompBuzz(pi: ExtensionAPI) {
 
   function connect(context: ExtensionContext, candidate: Binding, mode: 'tool' | 'startup' | 'command' = 'tool') {
     if (listener) {
+      if (mode === 'command' && listener.stopped && binding?.agent === candidate.agent && binding.relay === candidate.relay) {
+        // A terminal rejection (for example, a key not yet admitted) stops the listener. Retry it in place so pause state, watches, and the lease carry over.
+        report = 'command';
+        listener.reconnect();
+        return 'Reconnecting to Buzz; check /buzz status.';
+      }
       if (mode === 'command') showStatus(context);
       return 'Buzz already has a listener.';
     }
-    let reportReady = mode !== 'tool';
+    report = mode;
     const executable = Bun.which('buzz');
     if (!executable) throw new Error('Install the Buzz CLI before connecting.');
     const key = readKey(candidate.name);
@@ -268,13 +277,14 @@ export default function ompBuzz(pi: ExtensionAPI) {
         status: (status, warn) => {
           ctx?.ui.setStatus('omp-buzz', `Buzz: ${status}`);
           if (warn) ctx?.ui.notify(`Buzz: ${status}`, 'warning');
-          if (status.startsWith('Buzz rejected this identity')) reportReady = false;
-          if (status === 'connected' && reportReady && leasedId && ctx) {
-            reportReady = false;
+          if (status.startsWith('Buzz rejected this identity')) report = 'tool';
+          if (status === 'connected' && report !== 'tool' && leasedId && ctx) {
+            const explicit = report === 'command';
+            report = 'tool';
             showStatus(ctx);
-            if (mode === 'command') {
+            if (explicit && binding) {
               ownerNotice = new AbortController();
-              void notifyOwner(candidate, leasedId, ownerNotice);
+              void notifyOwner(binding, leasedId, ownerNotice);
             }
           }
         },

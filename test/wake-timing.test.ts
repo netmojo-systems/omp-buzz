@@ -55,9 +55,11 @@ function setup({ noBuzz = false, approved = true } = {}) {
   } as unknown as ExtensionAPI;
   const event = (type: string) => handlers.get(type)!({ type }, ctx);
   let relay: Buzz['callbacks'];
+  let buzz: Buzz;
   // Start at the signed relay's delivery boundary; the WebSocket test covers the wire path.
   const started = spyOn(Buzz.prototype, 'start').mockImplementation(function (this: Buzz) {
-    Object.defineProperty(this, 'membershipReady', { value: true });
+    Object.defineProperty(this, 'membershipReady', { value: true, configurable: true });
+    buzz = this;
     relay = this['callbacks'];
     relay.readiness!(true);
   });
@@ -77,7 +79,9 @@ function setup({ noBuzz = false, approved = true } = {}) {
   return {
     calls, sent, notices, started,
     command: (args: string) => command!(args, ctx),
-    connected() { relay.status('connected'); },
+    connected() { buzz['status']('connected'); },
+    /** The relay refuses the key, as it does before an operator admits it. */
+    reject() { buzz['disconnected']('Buzz rejected this identity or the NIP-42 URL', true); },
     receive(text: string) {
       const delivery: Delivery = {
         id: text, root: text, author, room, text, time: Math.floor(now / 1000) + 1,
@@ -138,6 +142,25 @@ test('an explicit /buzz connect sends the owner a DM once connected', async () =
     wake.connected();
     await settle();
     expect(wake.calls.map(call => call.args)).toEqual([['dms', 'open', '--pubkey', author]]);
+  } finally { wake.close(); }
+});
+
+test('an explicit /buzz connect recovers a listener stopped by rejection, keeping pause', async () => {
+  const wake = setup();
+  try {
+    wake.reject();
+    await wake.command('pause');
+    await wake.command('connect');
+    expect(wake.started).toHaveBeenCalledTimes(2);
+    expect(wake.notices).not.toContain('Buzz already has a listener.');
+    expect(wake.notices).toContain('Reconnecting to Buzz; check /buzz status.');
+    wake.connected();
+    expect(wake.notices.at(-1)).toMatch(/^Buzz: connected; .*; paused$/);
+    wake.receive('mention');
+    await settle();
+    wake.advance(1000);
+    expect(wake.sent).toEqual([]);
+    expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake\)$/);
   } finally { wake.close(); }
 });
 
