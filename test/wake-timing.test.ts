@@ -18,7 +18,8 @@ const ok = (body: unknown): CliResult => ({ code: 0, stdout: JSON.stringify(body
 
 afterEach(() => mock.restore());
 
-function setup() {
+function setup({ noBuzz = false, approved = true } = {}) {
+  let command: ((args: string, context: ExtensionContext) => Promise<void>) | undefined;
   const handlers = new Map<string, (event: unknown, context: ExtensionContext) => void>();
   const calls: { args: string[]; signal?: AbortSignal; finish: (result: CliResult) => void }[] = [];
   const sent: Record<string, unknown>[] = [];
@@ -41,8 +42,9 @@ function setup() {
     clearTimer: (id: number) => timers.delete(id),
   } as unknown as ExtensionContext;
   const pi = {
-    registerMessageRenderer() {}, registerFlag() {}, registerCommand() {}, registerTool() {}, zod: z,
-    getFlag: () => undefined,
+    registerMessageRenderer() {}, registerFlag() {}, registerTool() {}, zod: z,
+    registerCommand: (_name: string, options: { handler: typeof command }) => { command = options.handler; },
+    getFlag: (name: string) => name === 'no-buzz' && noBuzz ? true : undefined,
     on: (event: string, handler: (event: unknown, context: ExtensionContext) => void) => handlers.set(event, handler),
     exec(_bin: string, args: string[], { signal }: { signal?: AbortSignal }) {
       const { promise, resolve } = Promise.withResolvers<CliResult>();
@@ -54,7 +56,7 @@ function setup() {
   const event = (type: string) => handlers.get(type)!({ type }, ctx);
   let relay: Buzz['callbacks'];
   // Start at the signed relay's delivery boundary; the WebSocket test covers the wire path.
-  spyOn(Buzz.prototype, 'start').mockImplementation(function (this: Buzz) {
+  const started = spyOn(Buzz.prototype, 'start').mockImplementation(function (this: Buzz) {
     Object.defineProperty(this, 'membershipReady', { value: true });
     relay = this['callbacks'];
     relay.readiness!(true);
@@ -64,7 +66,7 @@ function setup() {
   spyOn(Bun, 'which').mockReturnValue(fileURLToPath(import.meta.url));
   spyOn(bindings, 'projectRoot').mockReturnValue(ctx.cwd);
   spyOn(bindings, 'loadBinding').mockReturnValue(identity);
-  spyOn(bindings, 'approved').mockReturnValue(true);
+  spyOn(bindings, 'approved').mockReturnValue(approved);
   spyOn(bindings, 'readKey').mockReturnValue({ secret: Buffer.alloc(32), agent: identity.agent });
   spyOn(bindings, 'claim').mockImplementation(() => new Database(':memory:'));
   spyOn(bindings, 'publishLease').mockReturnValue(() => {});
@@ -73,7 +75,8 @@ function setup() {
   event('session_start');
 
   return {
-    calls, sent, notices,
+    calls, sent, notices, started,
+    command: (args: string) => command!(args, ctx),
     connected() { relay.status('connected'); },
     receive(text: string) {
       const delivery: Delivery = {
@@ -108,6 +111,33 @@ test('auto-connect reports ready once without sending the owner a DM', () => {
     wake.connected();
     expect(wake.notices).toEqual([expect.stringMatching(/^Buzz: .*0 pending; wakes enabled$/)]);
     expect(wake.calls).toEqual([]);
+  } finally { wake.close(); }
+});
+
+test('--no-buzz skips the startup connection', () => {
+  const wake = setup({ noBuzz: true });
+  try {
+    expect(wake.started).not.toHaveBeenCalled();
+    expect(wake.notices).toEqual([]);
+  } finally { wake.close(); }
+});
+
+test('startup refuses a binding this project has not approved', () => {
+  const wake = setup({ approved: false });
+  try {
+    expect(wake.started).not.toHaveBeenCalled();
+    expect(wake.notices).toEqual(['Buzz did not connect: Run /buzz connect to approve this project binding first.']);
+  } finally { wake.close(); }
+});
+
+test('an explicit /buzz connect sends the owner a DM once connected', async () => {
+  const wake = setup({ noBuzz: true });
+  try {
+    await wake.command('connect');
+    expect(wake.started).toHaveBeenCalledTimes(1);
+    wake.connected();
+    await settle();
+    expect(wake.calls.map(call => call.args)).toEqual([['dms', 'open', '--pubkey', author]]);
   } finally { wake.close(); }
 });
 
