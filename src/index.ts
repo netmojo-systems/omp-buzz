@@ -381,7 +381,11 @@ export default function ompBuzz(pi: ExtensionAPI) {
           } else {
             const invite = link ? parseInvite(link) : undefined;
             const candidate = await prepareBinding(context, root, names[0] ?? '', invite?.relay);
-            if (candidate && invite) context.ui.notify(await claimInvite(candidate, invite.code), 'info');
+            if (candidate && invite) {
+              context.ui.notify(await claimInvite(candidate, invite.code), 'info');
+              // Startup may have opened a listener the relay refused before admission; start a fresh one.
+              teardown();
+            }
             if (candidate) context.ui.notify(connect(context, candidate, 'command'), 'info');
           }
         } catch (error) {

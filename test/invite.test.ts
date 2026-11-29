@@ -17,7 +17,7 @@ const link = 'https://relay.test.invalid/invite/v2.abc_DEF-123';
 afterEach(() => mock.restore());
 
 /** Run `/buzz <args>` against the extension with the relay's claim response stubbed. */
-async function run(args: string, { bound = true, claim = { status: 200, body: { status: 'joined' } as Record<string, unknown> } } = {}) {
+async function run(args: string, { bound = true, startup = false, claim = { status: 200, body: { status: 'joined' } as Record<string, unknown> } } = {}) {
   const secret = Buffer.alloc(32, 1);
   const existing = { name: 'invite-test', relay, agent: getPublicKey(secret), owner };
   let saved: { secret: Buffer; agent: string } | undefined = bound ? { secret, agent: existing.agent } : undefined;
@@ -48,7 +48,7 @@ async function run(args: string, { bound = true, claim = { status: 200, body: { 
   const pi = {
     registerMessageRenderer() {}, registerFlag() {}, registerTool() {}, zod: z,
     registerCommand: (_name: string, options: { handler: typeof command }) => { command = options.handler; },
-    getFlag: (name: string) => name === 'no-buzz',
+    getFlag: (name: string) => name === 'no-buzz' && !startup,
     on: (event: string, handler: (event: unknown, context: ExtensionContext) => void) => handlers.set(event, handler),
     exec: () => new Promise(() => {}),
     sendMessage() {},
@@ -99,6 +99,13 @@ test('an accepted invite admits the bound agent with a signed claim, then connec
   ]);
   expect(result.notices).toContain(`Joined ${relay} with the invite.`);
   expect(result.started).toHaveBeenCalledTimes(1);
+});
+
+test('an invite replaces the listener startup opened before the key was admitted', async () => {
+  const result = await run(`connect ${link}`, { startup: true });
+  expect(result.notices).toContain(`Joined ${relay} with the invite.`);
+  expect(result.notices).not.toContain('Buzz already has a listener.');
+  expect(result.started).toHaveBeenCalledTimes(2);
 });
 
 test('a refused invite reports the relay error and does not connect', async () => {
