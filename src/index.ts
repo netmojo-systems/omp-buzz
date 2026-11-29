@@ -239,7 +239,11 @@ export default function ompBuzz(pi: ExtensionAPI) {
 
   function connect(context: ExtensionContext, candidate: Binding, mode: 'tool' | 'startup' | 'command' = 'tool') {
     if (listener) {
-      if (mode === 'command' && listener.stopped && binding?.agent === candidate.agent && binding.relay === candidate.relay) {
+      // The listener's key, relay, and owner (who may wake it and gets the connect DM) are fixed when it starts.
+      if (binding?.agent !== candidate.agent || binding.relay !== candidate.relay || binding.owner !== candidate.owner) {
+        return 'The Buzz binding changed since this listener started. Run /buzz disconnect, then /buzz connect.';
+      }
+      if (mode === 'command' && listener.stopped) {
         // A terminal rejection (for example, a key not yet admitted) stops the listener. Retry it in place so pause state, watches, and the lease carry over.
         report = 'command';
         listener.reconnect();
