@@ -18,10 +18,12 @@ const ok = (body: unknown): CliResult => ({ code: 0, stdout: JSON.stringify(body
 
 afterEach(() => mock.restore());
 
-function setup() {
+function setup({ noBuzz = false, approved = true } = {}) {
+  let command: ((args: string, context: ExtensionContext) => Promise<void>) | undefined;
   const handlers = new Map<string, (event: unknown, context: ExtensionContext) => void>();
   const calls: { args: string[]; signal?: AbortSignal; finish: (result: CliResult) => void }[] = [];
   const sent: Record<string, unknown>[] = [];
+  const notices: string[] = [];
   let now = 1_000_000;
   let sessionId = 'first';
   let nextTimer = 0;
@@ -30,7 +32,7 @@ function setup() {
     cwd: '/test-project', agent: { kind: 'main' }, mode: 'tui',
     sessionManager: { getSessionId: () => sessionId },
     sessionModes: { getState: () => ({ plan: { status: 'inactive' } }) },
-    ui: { notify() {}, setStatus() {}, onTerminalInput: () => () => {} },
+    ui: { notify: (message: string) => notices.push(message), setStatus() {}, onTerminalInput: () => () => {} },
     isIdle: () => true, hasPendingMessages: () => false,
     setTimeout(run: () => void, ms: number) {
       const id = ++nextTimer;
@@ -40,8 +42,9 @@ function setup() {
     clearTimer: (id: number) => timers.delete(id),
   } as unknown as ExtensionContext;
   const pi = {
-    registerMessageRenderer() {}, registerFlag() {}, registerCommand() {}, registerTool() {}, zod: z,
-    getFlag: () => true,
+    registerMessageRenderer() {}, registerFlag() {}, registerTool() {}, zod: z,
+    registerCommand: (_name: string, options: { handler: typeof command }) => { command = options.handler; },
+    getFlag: (name: string) => name === 'no-buzz' && noBuzz ? true : undefined,
     on: (event: string, handler: (event: unknown, context: ExtensionContext) => void) => handlers.set(event, handler),
     exec(_bin: string, args: string[], { signal }: { signal?: AbortSignal }) {
       const { promise, resolve } = Promise.withResolvers<CliResult>();
@@ -52,9 +55,11 @@ function setup() {
   } as unknown as ExtensionAPI;
   const event = (type: string) => handlers.get(type)!({ type }, ctx);
   let relay: Buzz['callbacks'];
+  let buzz: Buzz;
   // Start at the signed relay's delivery boundary; the WebSocket test covers the wire path.
-  spyOn(Buzz.prototype, 'start').mockImplementation(function (this: Buzz) {
-    Object.defineProperty(this, 'membershipReady', { value: true });
+  const started = spyOn(Buzz.prototype, 'start').mockImplementation(function (this: Buzz) {
+    Object.defineProperty(this, 'membershipReady', { value: true, configurable: true });
+    buzz = this;
     relay = this['callbacks'];
     relay.readiness!(true);
   });
@@ -62,8 +67,8 @@ function setup() {
   spyOn(Buzz.prototype, 'autoWatch').mockImplementation(() => {});
   spyOn(Bun, 'which').mockReturnValue(fileURLToPath(import.meta.url));
   spyOn(bindings, 'projectRoot').mockReturnValue(ctx.cwd);
-  spyOn(bindings, 'loadBinding').mockReturnValue(identity);
-  spyOn(bindings, 'approved').mockReturnValue(true);
+  const loadBinding = spyOn(bindings, 'loadBinding').mockReturnValue(identity);
+  spyOn(bindings, 'approved').mockReturnValue(approved);
   spyOn(bindings, 'readKey').mockReturnValue({ secret: Buffer.alloc(32), agent: identity.agent });
   spyOn(bindings, 'claim').mockImplementation(() => new Database(':memory:'));
   spyOn(bindings, 'publishLease').mockReturnValue(() => {});
@@ -72,7 +77,13 @@ function setup() {
   event('session_start');
 
   return {
-    calls, sent,
+    calls, sent, notices, started,
+    command: (args: string) => command!(args, ctx),
+    connected() { buzz['status']('connected'); },
+    /** The relay refuses the key, as it does before an operator admits it. */
+    reject() { buzz['disconnected']('Buzz rejected this identity or the NIP-42 URL', true); },
+    /** Change the project binding that later commands load and approve. */
+    useBinding(next: typeof identity) { loadBinding.mockReturnValue(next); },
     receive(text: string) {
       const delivery: Delivery = {
         id: text, root: text, author, room, text, time: Math.floor(now / 1000) + 1,
@@ -97,6 +108,77 @@ function setup() {
     },
   };
 }
+
+test('auto-connect reports ready once without sending the owner a DM', () => {
+  const wake = setup();
+  try {
+    expect(wake.notices).toEqual([]);
+    wake.connected();
+    wake.connected();
+    expect(wake.notices).toEqual([expect.stringMatching(/^Buzz: .*0 pending; wakes enabled$/)]);
+    expect(wake.calls).toEqual([]);
+  } finally { wake.close(); }
+});
+
+test('--no-buzz skips the startup connection', () => {
+  const wake = setup({ noBuzz: true });
+  try {
+    expect(wake.started).not.toHaveBeenCalled();
+    expect(wake.notices).toEqual([]);
+  } finally { wake.close(); }
+});
+
+test('startup refuses a binding this project has not approved', () => {
+  const wake = setup({ approved: false });
+  try {
+    expect(wake.started).not.toHaveBeenCalled();
+    expect(wake.notices).toEqual(['Buzz did not connect: Run /buzz connect to approve this project binding first.']);
+  } finally { wake.close(); }
+});
+
+test('an explicit /buzz connect sends the owner a DM once connected', async () => {
+  const wake = setup({ noBuzz: true });
+  try {
+    await wake.command('connect');
+    expect(wake.started).toHaveBeenCalledTimes(1);
+    wake.connected();
+    await settle();
+    expect(wake.calls.map(call => call.args)).toEqual([['dms', 'open', '--pubkey', author]]);
+  } finally { wake.close(); }
+});
+
+test('an explicit /buzz connect recovers a listener stopped by rejection, keeping pause', async () => {
+  const wake = setup();
+  try {
+    wake.reject();
+    await wake.command('pause');
+    await wake.command('connect');
+    expect(wake.started).toHaveBeenCalledTimes(2);
+    expect(wake.notices).not.toContain('Buzz already has a listener.');
+    expect(wake.notices).toContain('Reconnecting to Buzz; check /buzz status.');
+    wake.connected();
+    expect(wake.notices.at(-1)).toMatch(/^Buzz: connected; .*; paused$/);
+    wake.receive('mention');
+    await settle();
+    wake.advance(1000);
+    expect(wake.sent).toEqual([]);
+    expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake\)$/);
+  } finally { wake.close(); }
+});
+
+test('an explicit /buzz connect does not restart a stopped listener after the owner changed', async () => {
+  const wake = setup();
+  try {
+    wake.reject();
+    wake.useBinding({ ...identity, owner: 'e'.repeat(64) });
+    await wake.command('connect');
+    expect(wake.started).toHaveBeenCalledTimes(1);
+    expect(wake.notices).toContain('The Buzz binding changed since this listener started. Run /buzz disconnect, then /buzz connect.');
+    wake.connected();
+    await settle();
+    expect(wake.calls).toEqual([]);
+  } finally { wake.close(); }
+});
 
 test('queued wakes share lookups and retry only a failed name', async () => {
   const wake = setup();

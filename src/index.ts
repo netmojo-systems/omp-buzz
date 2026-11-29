@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Buzz, type Delivery } from './buzz.ts';
 import { type Timer } from './relay.ts';
-import { approved, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
+import { approved, BuzzIdentityInUseError, claim, loadBinding, projectRoot, publishLease, readKey, relayUrl, saveLabel, type Binding } from './binding.ts';
 import { prepareBinding, showEnrollment } from './setup.ts';
 import { announceConnection, profileHasLabel } from './announce.ts';
 import { channelName, parseNotice, profileName, wakeContent, type Names } from './notice.ts';
@@ -50,6 +50,8 @@ export default function ompBuzz(pi: ExtensionAPI) {
   let revoke: (() => void) | undefined;
   let changing = false;
   let ownerNotice: AbortController | undefined;
+  /** What to report when the listener next reaches `connected`: nothing, the status, or the status and an owner DM. */
+  let report: 'tool' | 'startup' | 'command' = 'tool';
 
   function showStatus(context: ExtensionContext) {
     if (!listener) {
@@ -142,6 +144,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
       binding = undefined;
       binary = undefined;
       autoPaused = settling = false;
+      report = 'tool';
       suppressUntil = 0;
       ctx?.ui.setStatus('omp-buzz', undefined);
       ctx = undefined;
@@ -234,12 +237,22 @@ export default function ompBuzz(pi: ExtensionAPI) {
     lease(listener.membershipReady);
   }
 
-  function connect(context: ExtensionContext, candidate: Binding, announce = false) {
+  function connect(context: ExtensionContext, candidate: Binding, mode: 'tool' | 'startup' | 'command' = 'tool') {
     if (listener) {
-      if (announce) showStatus(context);
+      // The listener's key, relay, and owner (who may wake it and gets the connect DM) are fixed when it starts.
+      if (binding?.agent !== candidate.agent || binding.relay !== candidate.relay || binding.owner !== candidate.owner) {
+        return 'The Buzz binding changed since this listener started. Run /buzz disconnect, then /buzz connect.';
+      }
+      if (mode === 'command' && listener.stopped) {
+        // A terminal rejection (for example, a key not yet admitted) stops the listener. Retry it in place so pause state, watches, and the lease carry over.
+        report = 'command';
+        listener.reconnect();
+        return 'Reconnecting to Buzz; check /buzz status.';
+      }
+      if (mode === 'command') showStatus(context);
       return 'Buzz already has a listener.';
     }
-    let reportReady = announce;
+    report = mode;
     const executable = Bun.which('buzz');
     if (!executable) throw new Error('Install the Buzz CLI before connecting.');
     const key = readKey(candidate.name);
@@ -268,12 +281,15 @@ export default function ompBuzz(pi: ExtensionAPI) {
         status: (status, warn) => {
           ctx?.ui.setStatus('omp-buzz', `Buzz: ${status}`);
           if (warn) ctx?.ui.notify(`Buzz: ${status}`, 'warning');
-          if (status.startsWith('Buzz rejected this identity')) reportReady = false;
-          if (status === 'connected' && reportReady && leasedId && ctx) {
-            reportReady = false;
+          if (status.startsWith('Buzz rejected this identity')) report = 'tool';
+          if (status === 'connected' && report !== 'tool' && leasedId && ctx) {
+            const explicit = report === 'command';
+            report = 'tool';
             showStatus(ctx);
-            ownerNotice = new AbortController();
-            void notifyOwner(candidate, leasedId, ownerNotice);
+            if (explicit && binding) {
+              ownerNotice = new AbortController();
+              void notifyOwner(binding, leasedId, ownerNotice);
+            }
           }
         },
       });
@@ -286,18 +302,34 @@ export default function ompBuzz(pi: ExtensionAPI) {
     }
   }
 
+  function approvedBinding() {
+    if (!root) return undefined;
+    const candidate = loadBinding(root);
+    if (candidate && !approved(root, candidate)) throw new Error('Run /buzz connect to approve this project binding first.');
+    return candidate;
+  }
+
   function connectApproved(context: ExtensionContext) {
-    const candidate = root && loadBinding(root);
-    if (!root || !candidate || !approved(root, candidate)) throw new Error('Run /buzz connect to approve this project binding first.');
+    const candidate = approvedBinding();
+    if (!candidate) throw new Error('Run /buzz connect to set up this project binding first.');
     return connect(context, candidate);
   }
-  pi.registerFlag('buzz-listen', { type: 'boolean', description: 'Connect using an approved Buzz project binding' });
+  pi.registerFlag('no-buzz', { type: 'boolean', description: 'Do not connect to Buzz automatically in this session' });
   pi.on('session_start', (_event, context) => {
     if (!isMain(context) || root) return;
-    root = projectRoot(context.cwd);
-    if (!pi.getFlag('buzz-listen')) return;
-    try { connectApproved(context); }
-    catch (error) { context.ui.notify(error instanceof Error ? error.message : 'Buzz did not start.', 'error'); }
+    try {
+      root = projectRoot(context.cwd);
+      if (pi.getFlag('no-buzz')) return;
+      const candidate = approvedBinding();
+      if (candidate) connect(context, candidate, 'startup');
+    } catch (error) {
+      if (error instanceof BuzzIdentityInUseError) {
+        context.ui.notify(error.message, 'info');
+      } else {
+        const detail = error instanceof Error ? error.message : 'Unknown error.';
+        context.ui.notify(`Buzz did not connect: ${detail}`, 'error');
+      }
+    }
   });
   pi.on('session_switch', (_event, context) => newConversation(context));
   pi.on('session_clear', (_event, context) => newConversation(context));
@@ -359,7 +391,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
             await showEnrollment(context, candidate);
           } else {
             const candidate = await prepareBinding(context, root, words[0] ?? '');
-            if (candidate) context.ui.notify(connect(context, candidate, true), 'info');
+            if (candidate) context.ui.notify(connect(context, candidate, 'command'), 'info');
           }
         } catch (error) {
           context.ui.notify(error instanceof Error ? error.message : 'Buzz operation failed.', 'error');
