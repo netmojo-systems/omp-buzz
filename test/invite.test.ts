@@ -6,18 +6,32 @@ import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent';
 import { getPublicKey, verifyEvent, type Event } from 'nostr-tools/pure';
 import { z } from 'zod';
 import * as bindings from '../src/binding.ts';
-import { Buzz } from '../src/buzz.ts';
+import { Buzz, type Delivery } from '../src/buzz.ts';
 import ompBuzz from '../src/index.ts';
+import { seconds } from '../src/relay.ts';
 import { parseInvite } from '../src/setup.ts';
 
 const owner = 'a'.repeat(64);
 const relay = 'wss://relay.test.invalid/';
 const link = 'https://relay.test.invalid/invite/v2.abc_DEF-123';
+const room = '00000000-0000-0000-0000-000000000001';
+const root = 'c'.repeat(64);
+const peer = 'd'.repeat(64);
+const rejected = 'Buzz rejected this identity or the NIP-42 URL';
+
+interface Options {
+  bound?: boolean;
+  /** Let startup auto-connect before the command runs. */
+  startup?: boolean;
+  claim?: { status: number; body: Record<string, unknown> };
+  /** Act on the startup listener before the command runs. */
+  prepare?: (listener: Buzz, command: (args: string) => Promise<void>) => unknown;
+}
 
 afterEach(() => mock.restore());
 
 /** Run `/buzz <args>` against the extension with the relay's claim response stubbed. */
-async function run(args: string, { bound = true, startup = false, claim = { status: 200, body: { status: 'joined' } as Record<string, unknown> } } = {}) {
+async function run(args: string, { bound = true, startup = false, claim = { status: 200, body: { status: 'joined' } }, prepare }: Options = {}) {
   const secret = Buffer.alloc(32, 1);
   const existing = { name: 'invite-test', relay, agent: getPublicKey(secret), owner };
   let saved: { secret: Buffer; agent: string } | undefined = bound ? { secret, agent: existing.agent } : undefined;
@@ -51,9 +65,17 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
     getFlag: (name: string) => name === 'no-buzz' && !startup,
     on: (event: string, handler: (event: unknown, context: ExtensionContext) => void) => handlers.set(event, handler),
     exec: () => new Promise(() => {}),
-    sendMessage() {},
+    sendMessage: (message: unknown) => sent.push(message),
   } as unknown as ExtensionAPI;
-  const started = spyOn(Buzz.prototype, 'start').mockImplementation(() => {});
+  const sent: unknown[] = [];
+  let listener: Buzz | undefined;
+  // Stop at the signed relay's delivery boundary; the WebSocket test covers the wire path.
+  const started = spyOn(Buzz.prototype, 'start').mockImplementation(function (this: Buzz) {
+    Object.defineProperty(this, 'membershipReady', { value: true, configurable: true });
+    listener = this;
+    this['callbacks'].readiness!(true);
+  });
+  const closed = spyOn(Buzz.prototype, 'close');
   spyOn(Bun, 'which').mockReturnValue(fileURLToPath(import.meta.url));
   spyOn(bindings, 'projectRoot').mockReturnValue(ctx.cwd);
   spyOn(bindings, 'loadBinding').mockReturnValue(bound ? existing : undefined);
@@ -71,8 +93,9 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
   }) as typeof fetch);
   ompBuzz(pi);
   handlers.get('session_start')!({ type: 'session_start' }, ctx);
+  if (prepare) await prepare(listener!, next => command!(next, ctx));
   await command!(args, ctx);
-  return { notices, prompts, editorOpened, requests, started, saveBinding, agent: () => saved?.agent };
+  return { notices, prompts, editorOpened, requests, started, closed, saveBinding, sent, listener: () => listener!, agent: () => saved?.agent };
 }
 
 test('parseInvite takes the relay and code from an HTTPS invite link', () => {
@@ -101,11 +124,48 @@ test('an accepted invite admits the bound agent with a signed claim, then connec
   expect(result.started).toHaveBeenCalledTimes(1);
 });
 
-test('an invite replaces the listener startup opened before the key was admitted', async () => {
-  const result = await run(`connect ${link}`, { startup: true });
+test('a paused listener stopped before admission recovers after the claim and stays paused', async () => {
+  const result = await run(`connect ${link}`, {
+    startup: true,
+    prepare: async (listener, command) => {
+      listener['disconnected'](rejected, true);
+      await command('pause');
+    },
+  });
   expect(result.notices).toContain(`Joined ${relay} with the invite.`);
-  expect(result.notices).not.toContain('Buzz already has a listener.');
+  expect(result.notices).toContain('Reconnecting to Buzz; check /buzz status.');
   expect(result.started).toHaveBeenCalledTimes(2);
+  expect(result.closed).not.toHaveBeenCalled();
+  const listener = result.listener();
+  listener['status']('connected');
+  const mention: Delivery = {
+    id: 'e'.repeat(64), root: 'e'.repeat(64), author: peer, room, text: 'hello', time: seconds(),
+    dm: false, forum: false, reason: 'mention', canWake: true,
+  };
+  listener['callbacks'].delivery(mention);
+  expect(result.sent).toEqual([]);
+  expect(result.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake\)$/);
+});
+
+test('claiming as an existing member keeps a healthy listener and its reply waits', async () => {
+  const result = await run(`connect ${link}`, {
+    startup: true,
+    claim: { status: 200, body: { status: 'already_member' } },
+    prepare: async listener => {
+      listener['status']('connected');
+      await listener['peerWaits'].arm(room, root, [peer], 600);
+    },
+  });
+  expect(result.notices).toContain(`invite-test is already a member of ${relay}.`);
+  expect(result.started).toHaveBeenCalledTimes(1);
+  expect(result.closed).not.toHaveBeenCalled();
+  expect(result.listener()['peerWaits'].match(`${room}/${root}`, peer, seconds())).toBe(true);
+});
+
+test('an oversized claim response is refused before parsing and does not connect', async () => {
+  const result = await run(`connect ${link}`, { claim: { status: 200, body: { status: 'joined', padding: 'x'.repeat(5000) } } });
+  expect(result.notices).toContain("The relay's invite response exceeds 4096 bytes.");
+  expect(result.started).not.toHaveBeenCalled();
 });
 
 test('a refused invite reports the relay error and does not connect', async () => {

@@ -15,6 +15,29 @@ export function parseInvite(link: string) {
   return { relay: relayUrl(url.origin).href, code };
 }
 
+/** The claim result is a few short fields; refuse anything larger before parsing it. */
+const MAX_CLAIM_RESPONSE = 4096;
+
+async function cappedJson(response: Response): Promise<Record<string, unknown>> {
+  if (!response.body) return {};
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_CLAIM_RESPONSE) throw new Error(`The relay's invite response exceeds ${MAX_CLAIM_RESPONSE} bytes.`);
+      chunks.push(value);
+    }
+  } finally { await reader.cancel(); }
+  try {
+    const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  } catch { return {}; }
+}
+
 /** Admit the agent key: NIP-98 proves the agent signed, and the invite code proves an admin approved it. */
 export async function claimInvite(binding: Binding, code: string): Promise<string> {
   const url = new URL('/api/invites/claim', binding.relay);
@@ -39,7 +62,7 @@ export async function claimInvite(binding: Binding, code: string): Promise<strin
     redirect: 'error',
     signal: AbortSignal.timeout(15_000),
   });
-  const result: Record<string, unknown> = await response.json().catch(() => ({}));
+  const result = await cappedJson(response);
   if (response.ok && result.status === 'joined') return `Joined ${binding.relay} with the invite.`;
   if (response.ok && result.status === 'already_member') return `${binding.name} is already a member of ${binding.relay}.`;
   throw new Error(`The relay refused the invite: ${typeof result.error === 'string' ? result.error : `HTTP ${response.status}`}.`);
