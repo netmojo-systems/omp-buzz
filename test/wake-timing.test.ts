@@ -67,7 +67,7 @@ function setup({ noBuzz = false, approved = true } = {}) {
   spyOn(Buzz.prototype, 'autoWatch').mockImplementation(() => {});
   spyOn(Bun, 'which').mockReturnValue(fileURLToPath(import.meta.url));
   spyOn(bindings, 'projectRoot').mockReturnValue(ctx.cwd);
-  spyOn(bindings, 'loadBinding').mockReturnValue(identity);
+  const loadBinding = spyOn(bindings, 'loadBinding').mockReturnValue(identity);
   spyOn(bindings, 'approved').mockReturnValue(approved);
   spyOn(bindings, 'readKey').mockReturnValue({ secret: Buffer.alloc(32), agent: identity.agent });
   spyOn(bindings, 'claim').mockImplementation(() => new Database(':memory:'));
@@ -82,6 +82,8 @@ function setup({ noBuzz = false, approved = true } = {}) {
     connected() { buzz['status']('connected'); },
     /** The relay refuses the key, as it does before an operator admits it. */
     reject() { buzz['disconnected']('Buzz rejected this identity or the NIP-42 URL', true); },
+    /** Change the project binding that later commands load and approve. */
+    useBinding(next: typeof identity) { loadBinding.mockReturnValue(next); },
     receive(text: string) {
       const delivery: Delivery = {
         id: text, root: text, author, room, text, time: Math.floor(now / 1000) + 1,
@@ -161,6 +163,20 @@ test('an explicit /buzz connect recovers a listener stopped by rejection, keepin
     wake.advance(1000);
     expect(wake.sent).toEqual([]);
     expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake\)$/);
+  } finally { wake.close(); }
+});
+
+test('an explicit /buzz connect does not restart a stopped listener after the owner changed', async () => {
+  const wake = setup();
+  try {
+    wake.reject();
+    wake.useBinding({ ...identity, owner: 'e'.repeat(64) });
+    await wake.command('connect');
+    expect(wake.started).toHaveBeenCalledTimes(1);
+    expect(wake.notices).toContain('The Buzz binding changed since this listener started. Run /buzz disconnect, then /buzz connect.');
+    wake.connected();
+    await settle();
+    expect(wake.calls).toEqual([]);
   } finally { wake.close(); }
 });
 
