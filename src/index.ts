@@ -59,7 +59,8 @@ export default function ompBuzz(pi: ExtensionAPI) {
       context.ui.notify('Buzz is not active. Run /buzz connect.', 'info');
       return;
     }
-    context.ui.notify(`Buzz: ${listener.summary}; ${queue.length} pending; ${autoPaused ? 'paused' : inPlan() ? 'plan mode' : 'wakes enabled'}`, 'info');
+    const as = binding ? (binding.label ?? binding.name) : undefined;
+    context.ui.notify(`Buzz ${listener.summary(as)}; ${queue.length} pending; ${autoPaused ? 'paused' : inPlan() ? 'plan mode' : 'wakes enabled'}`, 'info');
   }
 
   async function buzz(sessionId: string, signal: AbortSignal, ...args: string[]): Promise<unknown> {
@@ -356,24 +357,44 @@ export default function ompBuzz(pi: ExtensionAPI) {
       if (!isMain(context)) return;
       const [command, ...words] = args.trim().split(/\s+/);
       if (command === 'label') {
-        const label = args.trim().slice(command.length).trim();
-        if (!label) { context.ui.notify('Usage: /buzz label <display name>', 'info'); return; }
+        const next = args.trim().slice(command.length).trim();
         const id = context.sessionManager.getSessionId();
         const active = binding;
+        if (!next) {
+          if (leasedId === id && active) {
+            try {
+              const profiles = await buzz(id, AbortSignal.timeout(15_000), 'users', 'get', '--pubkey', active.agent);
+              const live = profileName(profiles, active.agent);
+              if (live) context.ui.notify(`Buzz display name: ${live}.`, 'info');
+              else if (active.label) context.ui.notify(`No Buzz display name is set on the relay; saved project label is ${active.label}.`, 'info');
+              else context.ui.notify(`No Buzz display name is set for ${active.name}. Use /buzz label <display name>.`, 'info');
+            } catch {
+              if (active.label) context.ui.notify(`Could not reach Buzz; saved project label is ${active.label}.`, 'warning');
+              else context.ui.notify('Could not read the Buzz display name.', 'warning');
+            }
+            return;
+          }
+          const saved = root ? loadBinding(root) : undefined;
+          if (saved?.label) context.ui.notify(`Buzz is not connected; saved project label is ${saved.label}.`, 'info');
+          else if (saved) context.ui.notify(`Buzz is not connected; no display name is saved for ${saved.name}.`, 'info');
+          else context.ui.notify('No Buzz identity bound to this project. Run /buzz connect first.', 'info');
+          return;
+        }
         if (leasedId !== id || !root || !active) { context.ui.notify('Connect to Buzz before changing the display name.', 'warning'); return; }
         if (ownerNotice) { context.ui.notify('Wait for the connect announcement to finish before changing the display name.', 'info'); return; }
         try {
           const signal = AbortSignal.timeout(15_000);
-          await buzz(id, signal, 'users', 'set-profile', `--name=${label}`);
+          await buzz(id, signal, 'users', 'set-profile', `--name=${next}`);
           const profiles = await buzz(id, signal, 'users', 'get', '--pubkey', active.agent);
-          if (!profileHasLabel(profiles, active.agent, label)) throw new Error('The relay profile did not change.');
-          context.ui.notify(`Buzz display name updated to ${label}.`, 'info');
+          if (!profileHasLabel(profiles, active.agent, next)) throw new Error('The relay profile did not change.');
+          if (binding === active) binding = { ...active, label: next };
+          context.ui.notify(`Buzz display name updated to ${next}.`, 'info');
         } catch {
           context.ui.notify('Could not confirm the Buzz display name update. Check your Buzz profile before retrying.', 'warning');
           return;
         }
         try {
-          saveLabel(root, active, label);
+          saveLabel(root, active, next);
           rememberProject(root);
         } catch {
           context.ui.notify('The Buzz display name changed, but the project label could not be saved. Check .omp/buzz.json.', 'warning');

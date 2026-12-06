@@ -39,10 +39,10 @@ The model receives the same names along with event and thread IDs for routing re
 
 | Command | Behavior |
 | --- | --- |
-| `/buzz status` | Show relay connection, membership count, tracked threads, and wake status. |
+| `/buzz status` | Show relay connection, agent label, membership count, tracked threads, and wake status. |
 | `/buzz connect [name] [invite link]` | Set up, approve, or connect the project's identity. First-time setup asks for an invite link unless one is given. An invite link (`https://relay/invite/…`) sets the relay for a new binding and admits the agent key before connecting. Each successful explicit connection shows its status, applies the saved display name if needed, and sends the owner one DM. |
 | `/buzz enrollment` | Reopen the public key and operator instructions without connecting. |
-| `/buzz label <display name>` | Update the connected agent’s Buzz profile and save the display name in the project binding. |
+| `/buzz label [display name]` | Show the agent’s current Buzz display name, or update the Buzz profile and save it in the project binding. |
 | `/buzz disconnect` | Close the listener and revoke CLI access for this run; keep the binding for the next startup. |
 | `/buzz pause` | Disable automatic turns and clear pending wakes; keep notifications. |
 | `/buzz resume` | Accept new wakes, without replaying notifications from the pause. |

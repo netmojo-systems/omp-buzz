@@ -157,8 +157,9 @@ export class Buzz {
     this.peerWaits = new PeerWaits(clock, () => this.sync(), (room, root) => callbacks.waitExpired?.(room, root));
   }
 
-  get summary(): string {
-    return `${this.state}; ${this.rooms.size} joined channels, ${this.watches.size} tracked threads, ${this.peerWaits.size} peer reply waits${this.gap ? `; ${this.gap}` : ''}`;
+  summary(as?: string): string {
+    const head = as ? `${this.state} as ${as}` : this.state;
+    return `${head}; ${this.rooms.size} joined channels, ${this.watches.size} tracked threads, ${this.peerWaits.size} peer reply waits${this.gap ? `; ${this.gap}` : ''}`;
   }
 
   get membershipReady(): boolean { return this.discovered; }

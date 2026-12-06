@@ -85,7 +85,7 @@ function setup({ noBuzz = false, approved = true } = {}) {
     /** The relay refuses the key, as it does before an operator admits it. */
     reject() { buzz['disconnected']('Buzz rejected this identity or the NIP-42 URL', true); },
     /** Change the project binding that later commands load and approve. */
-    useBinding(next: typeof identity) { loadBinding.mockReturnValue(next); },
+    useBinding(next: bindings.Binding) { loadBinding.mockReturnValue(next); },
     receive(text: string) {
       const delivery: Delivery = {
         id: text, root: text, author, room, text, time: Math.floor(now / 1000) + 1,
@@ -117,7 +117,7 @@ test('auto-connect reports ready once without sending the owner a DM', () => {
     expect(wake.notices).toEqual([]);
     wake.connected();
     wake.connected();
-    expect(wake.notices).toEqual([expect.stringMatching(/^Buzz: .*0 pending; wakes enabled$/)]);
+    expect(wake.notices).toEqual([expect.stringMatching(/^Buzz connected as test; .*0 pending; wakes enabled$/)]);
     expect(wake.calls).toEqual([]);
   } finally { wake.close(); }
 });
@@ -159,7 +159,7 @@ test('an explicit /buzz connect recovers a listener stopped by rejection, keepin
     expect(wake.notices).not.toContain('Buzz already has a listener.');
     expect(wake.notices).toContain('Reconnecting to Buzz; check /buzz status.');
     wake.connected();
-    expect(wake.notices.at(-1)).toMatch(/^Buzz: connected; .*; paused$/);
+    expect(wake.notices.at(-1)).toMatch(/^Buzz connected as test; .*; paused$/);
     wake.receive('mention');
     await settle();
     wake.advance(1000);
@@ -179,6 +179,59 @@ test('an explicit /buzz connect does not restart a stopped listener after the ow
     wake.connected();
     await settle();
     expect(wake.calls).toEqual([]);
+  } finally { wake.close(); }
+});
+
+test('/buzz status shows the saved label and updates after /buzz label', async () => {
+  const wake = setup({ noBuzz: true });
+  const saveLabel = spyOn(bindings, 'saveLabel').mockImplementation(() => {});
+  try {
+    wake.useBinding({ ...identity, label: 'Hume/buzz' });
+    await wake.command('connect');
+    wake.connected();
+    expect(wake.notices.at(-1)).toMatch(/^Buzz connected as Hume\/buzz; .*0 pending; wakes enabled$/);
+    await settle();
+    // Finish the connect announcement's profile check + DM open + DM send
+    wake.calls.shift()!.finish(ok([{ pubkey: identity.agent, display_name: 'Hume/buzz' }]));
+    await settle();
+    wake.calls.shift()!.finish(ok({ accepted: true, dm_id: room }));
+    await settle();
+    wake.calls.shift()!.finish(ok({ accepted: true }));
+    await settle();
+
+    const update = wake.command('label Hume/renamed');
+    await settle();
+    wake.calls.shift()!.finish(ok({ accepted: true }));
+    await settle();
+    wake.calls.shift()!.finish(ok([{ pubkey: identity.agent, display_name: 'Hume/renamed' }]));
+    await update;
+    expect(saveLabel).toHaveBeenCalledTimes(1);
+    expect(wake.notices.at(-1)).toBe('Buzz display name updated to Hume/renamed.');
+
+    await wake.command('status');
+    expect(wake.notices.at(-1)).toMatch(/^Buzz connected as Hume\/renamed; .*0 pending; wakes enabled$/);
+  } finally { wake.close(); }
+});
+
+test('bare /buzz label prints the live relay display name when connected', async () => {
+  const wake = setup();
+  try {
+    wake.connected();
+    const lookup = wake.command('label');
+    await settle();
+    expect(wake.calls.at(-1)?.args).toEqual(['users', 'get', '--pubkey', identity.agent]);
+    wake.calls.pop()!.finish(ok([{ pubkey: identity.agent, display_name: 'Hume/buzz' }]));
+    await lookup;
+    expect(wake.notices.at(-1)).toBe('Buzz display name: Hume/buzz.');
+  } finally { wake.close(); }
+});
+
+test('bare /buzz label falls back to the saved binding label when disconnected', async () => {
+  const wake = setup({ noBuzz: true });
+  try {
+    wake.useBinding({ ...identity, label: 'Hume/buzz' });
+    await wake.command('label');
+    expect(wake.notices.at(-1)).toBe('Buzz is not connected; saved project label is Hume/buzz.');
   } finally { wake.close(); }
 });
 
