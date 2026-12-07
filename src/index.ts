@@ -36,12 +36,12 @@ export default function ompBuzz(pi: ExtensionAPI) {
   let ctx: ExtensionContext | undefined;
   let listener: Buzz | undefined;
   let lock: Database | undefined;
-  let unlisten: (() => void) | undefined;
   let queue: { value: Delivery; queued: number; names?: Names }[] = [];
   const names = new Map<string, Promise<string | undefined>>();
   let nameLookups = new AbortController();
   let drainTimer: Timer | undefined;
-  let autoPaused = false;
+  let paused = false;
+  let lastStatus: string | undefined;
   let settling = false;
   let suppressUntil = 0;
   let root: string | undefined;
@@ -59,7 +59,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
       context.ui.notify('Buzz is not active. Run /buzz connect.', 'info');
       return;
     }
-    context.ui.notify(`Buzz: ${listener.summary}; ${queue.length} pending; ${autoPaused ? 'paused' : inPlan() ? 'plan mode' : 'wakes enabled'}`, 'info');
+    context.ui.notify(`Buzz: ${listener.summary}; ${queue.length} pending; ${paused ? 'paused' : inPlan() ? 'plan mode' : 'wakes enabled'}`, 'info');
   }
 
   async function buzz(sessionId: string, signal: AbortSignal, ...args: string[]): Promise<unknown> {
@@ -136,15 +136,14 @@ export default function ompBuzz(pi: ExtensionAPI) {
     ownerNotice = undefined;
     try { lease(false); }
     finally {
-      unlisten?.();
-      unlisten = undefined;
       listener?.close();
       listener = undefined;
       lock?.close();
       lock = undefined;
       binding = undefined;
       binary = undefined;
-      autoPaused = settling = false;
+      paused = settling = false;
+      lastStatus = undefined;
       report = 'tool';
       suppressUntil = 0;
       ctx?.ui.setStatus('omp-buzz', undefined);
@@ -171,7 +170,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
   function drain() {
     drainTimer = undefined;
     if (!ctx || !listener || !queue.length) return;
-    if (autoPaused || inPlan()) { discard(); return; }
+    if (paused || inPlan()) { discard(); return; }
     if (Date.now() - queue[0].queued > MAX_PENDING_AGE) {
       queue = queue.filter(item => Date.now() - item.queued <= MAX_PENDING_AGE);
       ctx.ui.notify('Buzz wake queue expired; check Buzz for unread messages.', 'warning');
@@ -195,10 +194,25 @@ export default function ompBuzz(pi: ExtensionAPI) {
     scheduleDrain(250);
   }
 
+  function skipReason(value: Delivery): string | undefined {
+    if (!value.canWake) return 'not allowed to wake';
+    if (paused) return 'paused, /buzz resume';
+    if (inPlan()) return 'plan mode';
+    if (value.time < suppressUntil) return 'before reset';
+    return undefined;
+  }
+
+  function updateStatus() {
+    if (!ctx) return;
+    if (paused) ctx.ui.setStatus('omp-buzz', 'Buzz: wakes paused (/buzz resume)');
+    else ctx.ui.setStatus('omp-buzz', lastStatus ? `Buzz: ${lastStatus}` : undefined);
+  }
+
   function receive(value: Delivery): boolean {
     if (!ctx || !listener) return false;
-    if (!value.canWake || autoPaused || inPlan() || value.time < suppressUntil) {
-      ctx.ui.notify(`Buzz ${value.reason} · ${value.room} · ${value.author.slice(0, 8)} (no wake)`, 'info');
+    const skipped = skipReason(value);
+    if (skipped) {
+      ctx.ui.notify(`Buzz ${value.reason} · ${value.room} · ${value.author.slice(0, 8)} (no wake: ${skipped})`, 'info');
       return false;
     }
     if (queue.length >= MAX_PENDING) {
@@ -213,19 +227,10 @@ export default function ompBuzz(pi: ExtensionAPI) {
   }
 
   function pause() {
-    autoPaused = true;
+    paused = true;
     discard();
+    updateStatus();
     ctx?.ui.notify('Buzz wakes paused. Use /buzz resume to receive new wakes.', 'info');
-  }
-
-  function rebind(context: ExtensionContext) {
-    unlisten?.();
-    ctx = context;
-    unlisten = context.ui.onTerminalInput(data => {
-      // Observe Escape without consuming it or registering over omp's abort key.
-      if ((data === '\x1b' || /^\x1b\[27(?:;1(?::[12])?)?u$/.test(data)) && !context.isIdle() && !autoPaused) pause();
-      return undefined;
-    });
   }
 
   function newConversation(context: ExtensionContext) {
@@ -233,7 +238,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
     discard();
     settling = false;
     suppressUntil = Math.floor(Date.now() / 1000) + 1;
-    rebind(context);
+    ctx = context;
     listener.clearWatches();
     lease(listener.membershipReady);
   }
@@ -263,7 +268,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
       binding = candidate;
       binary = realpathSync(executable);
       const settings = { url: relayUrl(candidate.relay), secret: key.secret, self: key.agent, owner: candidate.owner };
-      rebind(context);
+      ctx = context;
       listener = new Buzz(settings, {
         later: (fn, ms) => {
           const owner = ctx ?? context;
@@ -280,7 +285,8 @@ export default function ompBuzz(pi: ExtensionAPI) {
         },
         readiness: lease,
         status: (status, warn) => {
-          ctx?.ui.setStatus('omp-buzz', `Buzz: ${status}`);
+          lastStatus = status;
+          if (!paused) ctx?.ui.setStatus('omp-buzz', `Buzz: ${status}`);
           if (warn) ctx?.ui.notify(`Buzz: ${status}`, 'warning');
           if (status.startsWith('Buzz rejected this identity')) report = 'tool';
           if (status === 'connected' && report !== 'tool' && leasedId && ctx) {
@@ -423,8 +429,11 @@ export default function ompBuzz(pi: ExtensionAPI) {
           break;
         case 'pause': pause(); break;
         case 'resume':
-          if (autoPaused) suppressUntil = Math.floor(Date.now() / 1000) + 1;
-          autoPaused = false;
+          if (paused) {
+            suppressUntil = Math.floor(Date.now() / 1000) + 1;
+            paused = false;
+            updateStatus();
+          }
           context.ui.notify(inPlan() ? 'Buzz remains notify-only in plan mode.' : 'Buzz will handle new messages without replaying paused wakes.', 'info');
           break;
         case 'reconnect': listener.reconnect(); break;

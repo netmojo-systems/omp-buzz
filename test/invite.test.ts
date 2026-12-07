@@ -54,7 +54,7 @@ async function run(args: string, { bound = true, startup = false, claim = { stat
     sessionManager: { getSessionId: () => 'session' },
     sessionModes: { getState: () => ({ plan: { status: 'inactive' } }) },
     ui: {
-      notify: (message: string) => notices.push(message), setStatus() {}, onTerminalInput: () => () => {},
+      notify: (message: string) => notices.push(message), setStatus() {},
       input: async (title: string) => {
         prompts.push(title);
         return title.startsWith('Create a new Buzz identity') ? '' : answers[title];
@@ -154,7 +154,7 @@ test('a paused listener stopped before admission recovers after the claim and st
   };
   listener['callbacks'].delivery(mention);
   expect(result.sent).toEqual([]);
-  expect(result.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake\)$/);
+  expect(result.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake: paused, \/buzz resume\)$/);
 });
 
 test('claiming as an existing member keeps a healthy listener, and its reply wait still delivers', async () => {

@@ -48,7 +48,7 @@ The model receives the same names along with event and thread IDs for routing re
 | `/buzz resume` | Accept new wakes, without replaying notifications from the pause. |
 | `/buzz reconnect` | Retry a stopped connection or refresh the current connection. |
 
-Escape while a turn is running pauses Buzz wakes until you resume. Plan mode is notify-only while active. `/new` and `/clear` keep the socket and identity, but reset watches and pending wakes. No listener starts in a subagent, clone, or non-interactive run.
+Use `/buzz pause` and `/buzz resume` to pause or resume Buzz wakes. Plan mode is notify-only while active. `/new` and `/clear` keep the socket and identity, but reset watches and pending wakes. No listener starts in a subagent, clone, or non-interactive run.
 
 Reconnects in the same process can catch up within a bounded 15-minute window. A full omp restart starts live without replaying the old backlog. If catch-up hits a limit, check Buzz history. Automatic delivery is not an exactly-once queue. Keep only one listening process per relay and agent key; the local identity lock does not coordinate across machines.
 
