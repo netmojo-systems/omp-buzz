@@ -14,15 +14,16 @@ const field = (value: unknown, name: string): unknown =>
   value !== null && typeof value === 'object' && name in value ? (value as Record<string, unknown>)[name] : undefined;
 
 /** A name or relay-supplied status fits on one row: one line, bounded, no control characters. */
-export function label(value: unknown): string | undefined {
+export function label(value: unknown, maxLength = 64): string | undefined {
   if (typeof value !== 'string') return undefined;
-  return printable(value).replace(/\s+/g, ' ').trim().slice(0, 64) || undefined;
+  const clean = printable(value).replace(/\s+/g, ' ').trim();
+  return (Number.isFinite(maxLength) ? clean.slice(0, maxLength) : clean) || undefined;
 }
 
 /** The display name `buzz users get` reports for this key, not for another row. */
-export function profileName(profiles: unknown, pubkey: string): string | undefined {
+export function profileName(profiles: unknown, pubkey: string, maxLength = 64): string | undefined {
   if (!Array.isArray(profiles)) throw new Error('Unexpected Buzz profile response');
-  return label(field(profiles.find(profile => field(profile, 'pubkey') === pubkey), 'display_name'));
+  return label(field(profiles.find(profile => field(profile, 'pubkey') === pubkey), 'display_name'), maxLength);
 }
 
 /** The name `buzz channels get` reports. */

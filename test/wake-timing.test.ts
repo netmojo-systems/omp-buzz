@@ -19,7 +19,7 @@ const ok = (body: unknown): CliResult => ({ code: 0, stdout: JSON.stringify(body
 
 afterEach(() => mock.restore());
 
-function setup({ noBuzz = false, approved = true } = {}) {
+function setup({ noBuzz = false, approved = true, binding = identity }: { noBuzz?: boolean; approved?: boolean; binding?: bindings.Binding } = {}) {
   let command: ((args: string, context: ExtensionContext) => Promise<void>) | undefined;
   const handlers = new Map<string, (event: unknown, context: ExtensionContext) => void>();
   const calls: { args: string[]; signal?: AbortSignal; finish: (result: CliResult) => void }[] = [];
@@ -68,7 +68,7 @@ function setup({ noBuzz = false, approved = true } = {}) {
   spyOn(Buzz.prototype, 'autoWatch').mockImplementation(() => {});
   spyOn(Bun, 'which').mockReturnValue(fileURLToPath(import.meta.url));
   spyOn(bindings, 'projectRoot').mockReturnValue(ctx.cwd);
-  const loadBinding = spyOn(bindings, 'loadBinding').mockReturnValue(identity);
+  const loadBinding = spyOn(bindings, 'loadBinding').mockReturnValue(binding);
   spyOn(bindings, 'approved').mockReturnValue(approved);
   spyOn(bindings, 'readKey').mockReturnValue({ secret: Buffer.alloc(32), agent: identity.agent });
   spyOn(bindings, 'claim').mockImplementation(() => new Database(':memory:'));
@@ -232,6 +232,46 @@ test('bare /buzz label falls back to the saved binding label when disconnected',
     wake.useBinding({ ...identity, label: 'Hume/buzz' });
     await wake.command('label');
     expect(wake.notices.at(-1)).toBe('Buzz is not connected; saved project label is Hume/buzz.');
+  } finally { wake.close(); }
+});
+
+test('sanitizes control characters from .omp/buzz.json labels in /buzz status and bare /buzz label', async () => {
+  const dirty = 'Hume\x1b]52;c;YmFk\x07\n/buzz\x1b[2J';
+  const wake = setup({ binding: { ...identity, label: dirty } });
+  try {
+    wake.connected();
+    await wake.command('status');
+    expect(wake.notices.at(-1)).not.toContain('\x1b');
+    expect(wake.notices.at(-1)).not.toContain('\x07');
+    expect(wake.notices.at(-1)).toMatch(/^Buzz connected as Hume\]52;c;YmFk \/buzz\[2J;/);
+
+    const lookup = wake.command('label');
+    await settle();
+    wake.calls.pop()!.finish(ok([{ pubkey: identity.agent, display_name: '' }]));
+    await lookup;
+    expect(wake.notices.at(-1)).not.toContain('\x1b');
+    expect(wake.notices.at(-1)).toBe('No Buzz display name is set on the relay; saved project label is Hume]52;c;YmFk /buzz[2J.');
+  } finally { wake.close(); }
+
+  const offline = setup({ noBuzz: true });
+  try {
+    offline.useBinding({ ...identity, label: dirty });
+    await offline.command('label');
+    expect(offline.notices.at(-1)).not.toContain('\x1b');
+    expect(offline.notices.at(-1)).toBe('Buzz is not connected; saved project label is Hume]52;c;YmFk /buzz[2J.');
+  } finally { offline.close(); }
+});
+
+test('bare /buzz label preserves display names longer than 64 characters', async () => {
+  const longName = 'Hume/' + 'a'.repeat(80);
+  const wake = setup();
+  try {
+    wake.connected();
+    const lookup = wake.command('label');
+    await settle();
+    wake.calls.pop()!.finish(ok([{ pubkey: identity.agent, display_name: longName }]));
+    await lookup;
+    expect(wake.notices.at(-1)).toBe(`Buzz display name: ${longName}.`);
   } finally { wake.close(); }
 });
 

@@ -1,5 +1,6 @@
 import type { Event, Filter } from 'nostr-tools';
 import { Relay, hexKey, relaySigner, seconds, type Clock, type Timer } from './relay.ts';
+import { label } from './notice.ts';
 import { PeerWaits } from './peer-waits.ts';
 
 const ROOM = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -158,7 +159,8 @@ export class Buzz {
   }
 
   summary(as?: string): string {
-    const head = as ? `${this.state} as ${as}` : this.state;
+    const safeAs = label(as);
+    const head = safeAs ? `${this.state} as ${safeAs}` : this.state;
     return `${head}; ${this.rooms.size} joined channels, ${this.watches.size} tracked threads, ${this.peerWaits.size} peer reply waits${this.gap ? `; ${this.gap}` : ''}`;
   }
 

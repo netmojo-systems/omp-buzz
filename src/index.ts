@@ -8,7 +8,7 @@ import { approved, BuzzIdentityInUseError, claim, loadBinding, projectRoot, publ
 import { askForInvite, claimInvite, parseInvite, prepareBinding, showEnrollment } from './setup.ts';
 import { rememberProject } from './discovery.ts';
 import { announceConnection, profileHasLabel } from './announce.ts';
-import { channelName, parseNotice, profileName, wakeContent, type Names } from './notice.ts';
+import { channelName, label, parseNotice, profileName, wakeContent, type Names } from './notice.ts';
 const wrapper = fileURLToPath(new URL('./omp-buzz-cli.ts', import.meta.url));
 
 const MAX_PENDING = 32;
@@ -59,7 +59,7 @@ export default function ompBuzz(pi: ExtensionAPI) {
       context.ui.notify('Buzz is not active. Run /buzz connect.', 'info');
       return;
     }
-    const as = binding ? (binding.label ?? binding.name) : undefined;
+    const as = binding ? (label(binding.label) ?? label(binding.name)) : undefined;
     context.ui.notify(`Buzz ${listener.summary(as)}; ${queue.length} pending; ${autoPaused ? 'paused' : inPlan() ? 'plan mode' : 'wakes enabled'}`, 'info');
   }
 
@@ -362,21 +362,23 @@ export default function ompBuzz(pi: ExtensionAPI) {
         const active = binding;
         if (!next) {
           if (leasedId === id && active) {
+            const savedLabel = label(active.label, Infinity);
             try {
               const profiles = await buzz(id, AbortSignal.timeout(15_000), 'users', 'get', '--pubkey', active.agent);
-              const live = profileName(profiles, active.agent);
+              const live = profileName(profiles, active.agent, Infinity);
               if (live) context.ui.notify(`Buzz display name: ${live}.`, 'info');
-              else if (active.label) context.ui.notify(`No Buzz display name is set on the relay; saved project label is ${active.label}.`, 'info');
-              else context.ui.notify(`No Buzz display name is set for ${active.name}. Use /buzz label <display name>.`, 'info');
+              else if (savedLabel) context.ui.notify(`No Buzz display name is set on the relay; saved project label is ${savedLabel}.`, 'info');
+              else context.ui.notify(`No Buzz display name is set for ${label(active.name) ?? active.name}. Use /buzz label <display name>.`, 'info');
             } catch {
-              if (active.label) context.ui.notify(`Could not reach Buzz; saved project label is ${active.label}.`, 'warning');
+              if (savedLabel) context.ui.notify(`Could not reach Buzz; saved project label is ${savedLabel}.`, 'warning');
               else context.ui.notify('Could not read the Buzz display name.', 'warning');
             }
             return;
           }
           const saved = root ? loadBinding(root) : undefined;
-          if (saved?.label) context.ui.notify(`Buzz is not connected; saved project label is ${saved.label}.`, 'info');
-          else if (saved) context.ui.notify(`Buzz is not connected; no display name is saved for ${saved.name}.`, 'info');
+          const savedLabel = label(saved?.label, Infinity);
+          if (savedLabel) context.ui.notify(`Buzz is not connected; saved project label is ${savedLabel}.`, 'info');
+          else if (saved) context.ui.notify(`Buzz is not connected; no display name is saved for ${label(saved.name) ?? saved.name}.`, 'info');
           else context.ui.notify('No Buzz identity bound to this project. Run /buzz connect first.', 'info');
           return;
         }
