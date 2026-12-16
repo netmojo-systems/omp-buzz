@@ -13,7 +13,12 @@ const owner = 'a'.repeat(64);
 const source = { name: 'hive', agent: 'b'.repeat(64), label: 'Worker Bee', root: '/projects/source' };
 const binding = { name: source.name, agent: source.agent, label: source.label, relay, owner };
 
-afterEach(() => mock.restore());
+const savedEnvOwner = process.env.OMP_BUZZ_OWNER;
+afterEach(() => {
+  mock.restore();
+  if (savedEnvOwner === undefined) delete process.env.OMP_BUZZ_OWNER;
+  else process.env.OMP_BUZZ_OWNER = savedEnvOwner;
+});
 
 /** No filesystem discovery, key access, cache writes, or enrollment requests escape this fixture. */
 function setup(inputs: readonly (string | undefined)[] = [], selections: readonly (number | 'search' | undefined)[] = [], confirms: readonly boolean[] = []) {
@@ -168,4 +173,26 @@ test('without an invite, reuse shows enrollment for the selected agent and does 
   expect(s.saveBinding).toHaveBeenCalledWith(root, binding);
   expect(s.remember).toHaveBeenCalledWith(root);
   expect(s.ui.editor).toHaveBeenCalledWith(expect.any(String), expect.stringContaining(source.agent));
+});
+
+test('OMP_BUZZ_OWNER pre-fills the owner prompt and Enter accepts it', async () => {
+  process.env.OMP_BUZZ_OWNER = `  ${owner.toUpperCase()}  `;
+  const s = setup(['', '', ''], [], [true]);
+  expect(await prepareBinding(s.ctx, root, '', relay)).toMatchObject({ owner, relay });
+  expect(s.ui.input).toHaveBeenNthCalledWith(1, 'Buzz owner public key (hex)', owner);
+});
+
+test('typing a different owner key overrides OMP_BUZZ_OWNER', async () => {
+  const other = 'd'.repeat(64);
+  process.env.OMP_BUZZ_OWNER = owner;
+  const s = setup([other, '', ''], [], [true]);
+  expect(await prepareBinding(s.ctx, root, '', relay)).toMatchObject({ owner: other, relay });
+  expect(s.ui.input).toHaveBeenNthCalledWith(1, 'Buzz owner public key (hex)', owner);
+});
+
+test('an invalid OMP_BUZZ_OWNER is ignored', async () => {
+  process.env.OMP_BUZZ_OWNER = 'not-a-hex-key';
+  const s = setup([''], [], []);
+  await expect(prepareBinding(s.ctx, root, '', relay)).rejects.toThrow('64-character hex owner public key');
+  expect(s.ui.input).toHaveBeenNthCalledWith(1, 'Buzz owner public key (hex)', undefined);
 });
