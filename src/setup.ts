@@ -167,8 +167,11 @@ export async function prepareBinding(ctx: ExtensionContext, root: string, name: 
     if (input === undefined) return;
     relay = relayUrl(input).href;
   }
-  const owner = (await ctx.ui.input('Buzz owner public key (hex)'))?.trim().toLowerCase();
-  if (owner === undefined) return;
+  const envOwner = process.env.OMP_BUZZ_OWNER?.trim().toLowerCase();
+  const defaultOwner = envOwner && hexKey.test(envOwner) ? envOwner : undefined;
+  const ownerInput = await ctx.ui.input('Buzz owner public key (hex)', defaultOwner);
+  if (ownerInput === undefined) return;
+  const owner = ownerInput.trim().toLowerCase() || defaultOwner || '';
   if (!hexKey.test(owner)) throw new Error('Use a 64-character hex owner public key.');
   const defaultLabel = oneLine(`${hostname().split('.')[0]}/${basename(root)}`);
   let selected: IdentityChoice | undefined;

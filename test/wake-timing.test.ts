@@ -25,6 +25,8 @@ function setup({ noBuzz = false, approved = true, binding = identity }: { noBuzz
   const calls: { args: string[]; signal?: AbortSignal; finish: (result: CliResult) => void }[] = [];
   const sent: Record<string, unknown>[] = [];
   const notices: string[] = [];
+  const statuses: (string | undefined)[] = [];
+  let planStatus: 'inactive' | 'active' = 'inactive';
   let now = 1_000_000;
   let sessionId = 'first';
   let nextTimer = 0;
@@ -32,8 +34,11 @@ function setup({ noBuzz = false, approved = true, binding = identity }: { noBuzz
   const ctx = {
     cwd: '/test-project', agent: { kind: 'main' }, mode: 'tui',
     sessionManager: { getSessionId: () => sessionId },
-    sessionModes: { getState: () => ({ plan: { status: 'inactive' } }) },
-    ui: { notify: (message: string) => notices.push(message), setStatus() {}, onTerminalInput: () => () => {} },
+    sessionModes: { getState: () => ({ plan: { status: planStatus } }) },
+    ui: {
+      notify: (message: string) => notices.push(message),
+      setStatus: (_key: string, text: string | undefined) => statuses.push(text),
+    },
     isIdle: () => true, hasPendingMessages: () => false,
     setTimeout(run: () => void, ms: number) {
       const id = ++nextTimer;
@@ -79,17 +84,18 @@ function setup({ noBuzz = false, approved = true, binding = identity }: { noBuzz
   event('session_start');
 
   return {
-    calls, sent, notices, started,
+    calls, sent, notices, statuses, started,
+    setPlan(active: boolean) { planStatus = active ? 'active' : 'inactive'; },
     command: (args: string) => command!(args, ctx),
     connected() { buzz['status']('connected'); },
     /** The relay refuses the key, as it does before an operator admits it. */
     reject() { buzz['disconnected']('Buzz rejected this identity or the NIP-42 URL', true); },
     /** Change the project binding that later commands load and approve. */
     useBinding(next: bindings.Binding) { loadBinding.mockReturnValue(next); },
-    receive(text: string) {
+    receive(text: string, overrides: Partial<Delivery> = {}) {
       const delivery: Delivery = {
         id: text, root: text, author, room, text, time: Math.floor(now / 1000) + 1,
-        dm: false, forum: false, reason: 'mention', canWake: true,
+        dm: false, forum: false, reason: 'mention', canWake: true, ...overrides,
       };
       relay.delivery(delivery);
     },
@@ -164,7 +170,39 @@ test('an explicit /buzz connect recovers a listener stopped by rejection, keepin
     await settle();
     wake.advance(1000);
     expect(wake.sent).toEqual([]);
-    expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake\)$/);
+    expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake: paused, \/buzz resume\)$/);
+  } finally { wake.close(); }
+});
+
+test('pause shows status, names the skip reason, and resume restores status and wakes', async () => {
+  const wake = setup();
+  try {
+    wake.connected();
+    expect(wake.statuses.at(-1)).toBe('Buzz: connected');
+    await wake.command('pause');
+    expect(wake.statuses.at(-1)).toBe('Buzz: wakes paused (/buzz resume)');
+    wake.receive('while-paused');
+    expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake: paused, \/buzz resume\)$/);
+    expect(wake.sent).toEqual([]);
+    await wake.command('resume');
+    expect(wake.statuses.at(-1)).toBe('Buzz: connected');
+    // Right after resume, messages with time < suppressUntil are skipped as before reset.
+    wake.receive('during-suppress', { time: Math.floor(Date.now() / 1000) });
+    expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake: before reset\)$/);
+    wake.advance(2000);
+    wake.receive('after-resume');
+    await settle();
+    wake.calls[0].finish(ok(sender));
+    wake.calls[1].finish(ok(channel));
+    await settle();
+    wake.advance(500);
+    expect(wake.sent.map(item => item.text)).toEqual(['after-resume']);
+    wake.setPlan(true);
+    wake.receive('in-plan');
+    expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake: plan mode\)$/);
+    wake.setPlan(false);
+    wake.receive('ineligible', { canWake: false });
+    expect(wake.notices.at(-1)).toMatch(/^Buzz mention · .* \(no wake: not allowed to wake\)$/);
   } finally { wake.close(); }
 });
 
