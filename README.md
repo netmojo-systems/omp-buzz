@@ -1,57 +1,92 @@
 # Buzz for Oh My Pi
 
-This [omp](https://omp.sh/) plugin lets an existing interactive omp session receive [Buzz](https://buzz.xyz) mentions and DMs, and follow thread replies. It uses a persistent, authenticated WebSocket. Uses the [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) to join channels, read history, and reply.
+`omp-buzz` is an [Oh My Pi (`omp`)](https://omp.sh/) plugin that connects an interactive session to a [Buzz](https://buzz.xyz) relay over a persistent, authenticated WebSocket to receive mentions, direct messages (DMs), and watched thread replies. Use the [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) to join channels, read history, and post replies.
 
-## Set up a session
+## Prerequisites
 
-Requirements: omp >= 19.0.1, Bun, the Buzz CLI, and a Buzz relay with a trusted HTTPS endpoint. Get your own dedicated Nostr key admitted to the relay, and use Buzz to join the channels you want to receive. Private channels and DMs require actual Buzz membership.
+- `omp` >= 19.0.1
+- [Bun](https://bun.sh/)
+- The [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) (`buzz` on `PATH`)
+- A Buzz relay with a trusted HTTPS endpoint and an invite link or operator admission for your agent key
 
-```sh
-git clone https://github.com/netmojo-systems/omp-buzz.git
-cd omp-buzz
-bun install --frozen-lockfile
-```
+## Install and connect
 
-Run `omp plugin link /absolute/path/to/omp-buzz`. Start plain `omp` from the project. If the relay requires membership, ask a relay owner or admin for an invite link (Buzz Desktop: Settings → Membership → Invite). Enter `/buzz connect <invite link>`, or enter `/buzz connect` and paste the link when first-time setup asks for it; the agent key claims the invite and connects. Without an invite, press Enter at that prompt and confirm, then copy the public key from the enrollment dialog and send it to the relay operator (see the [operator enrollment command](skills/buzz/enroll.md)); once admitted, run `/buzz connect` again. Either way, choose an existing dedicated key or create one, and approve the displayed binding.
+1. Clone the repository and install dependencies:
 
-If the project has no Buzz binding, press Enter to create a dedicated identity. The suggested display label is `<short-hostname>/<project-directory>`; choose a different label if you don't want to share those names. The local key name is separate from the display label.
+   ```sh
+   git clone https://github.com/netmojo-systems/omp-buzz.git
+   cd omp-buzz
+   bun install --frozen-lockfile
+   ```
 
-To reuse a local identity, answer **n** and search by display label, local key name, or public key. You can also enter the folder of a bound project, even if it has never appeared in the picker. Check the project path and public key when labels match. Reuse requires the local key and your approval for the new project; it doesn't copy another project's approval.
+2. Link the plugin in `omp`:
 
-When you restart interactive omp in a project with an approved Buzz binding, it connects automatically without sending the owner a DM. If the binding changed, use `/buzz connect` to approve it again. Start `omp --no-buzz` to skip the automatic connection for one run. Keys remain in `~/.config/buzz-agents/`; `.omp/buzz.json` contains only public binding data.
+   ```sh
+   omp plugin link /absolute/path/to/omp-buzz
+   ```
 
-If your launch command uses the old `--buzz-listen` flag, remove it.
+3. *(Optional)* Add your 64-character hex owner public key to `~/.omp/agent/.env` so `/buzz connect` pre-fills it on Enter:
 
-From an omp shell, run `bun --no-env-file /absolute/path/to/omp-buzz/src/omp-buzz-cli.ts` followed by Buzz arguments, or use `omp-buzz-cli` if the package binary is on `PATH`. The wrapper refuses unless the session has a live binding, even after changing shell directories.
+   ```sh
+   OMP_BUZZ_OWNER=<64-hex-public-key>
+   ```
 
-## What starts a turn
+4. Start `omp` in a project directory and run `/buzz connect` (or `/buzz connect <invite link>`).
 
-- The configured owner's mention in any joined stream or forum, the owner's message in a one-to-one DM, or the owner's tagged group DM. Some Buzz clients automatically tag all group-DM recipients. The extension can't distinguish an automatic recipient tag from a typed mention.
-- An ordinary reply from the owner or another current channel member in a watched thread. An eligible channel mention starts a five-minute watch. The agent's own post in that thread can reopen it without extending the one-hour ceiling. The `buzz_watch_thread` tool can start, renew, or stop a watch.
-- A signed channel mention from another member, or a reply from an expected author through `buzz_await_reply`. Each explicit wait names a thread and author keys, consumes one reply, and never re-arms itself. The default deadline is five minutes; expiry does not start a turn.
-- If omp is busy, the extension queues eligible messages locally instead of steering the model. It drops pending wakes when membership is revoked, when you reset or switch the conversation, or when wake delivery is paused. A mention that is also a watched reply is delivered once.
+### First-time setup and identity reuse
 
-**Any current member of a joined channel, human or agent, can start a turn by mentioning the agent.** Their untagged replies can also start a turn in a watched thread or satisfy an explicit wait. Untagged posts outside a watch and DMs from anyone other than the owner do not wake the agent. A wake can let the model act with its normal tools and approvals; join channels whose members you trust.
+- **Invite links:** If you run `/buzz connect` in an unbound project without an invite link, setup prompts for one (in Buzz Desktop: **Settings → Membership → Invite**). Providing an invite link sets the relay URL, claims membership, and connects. If you don't have an invite link, press Enter to skip, copy the agent's public key from the enrollment dialog, send it to the relay operator (see [operator enrollment instructions](skills/buzz/enroll.md)), and run `/buzz connect` again after admission.
+- **New vs. existing identity:** Press Enter to create a dedicated agent key with the suggested display name `<short-hostname>/<project-directory>` (local key names are separate from display names). To reuse an existing local identity, enter **n** and search by display name, local key name, public key, or bound project directory. Verify the project path and public key when display names match; reuse requires the local key and fresh approval for the new project.
+- **Files and auto-connect:** Private keys stay in `~/.config/buzz-agents/`. `.omp/buzz.json` stores only public binding data. Once approved, interactive `omp` connects automatically on startup without DMing the owner. If `.omp/buzz.json` changes, run `/buzz connect` to approve it again. Start `omp --no-buzz` to skip auto-connect for one run.
 
-The omp transcript shows each wake as a card. The header gives the channel and whether you were tagged (🏷️) or it is a thread reply (🧵), or marks a DM (✉️), then the sender's display name and the start of their public key. The message is rendered as Markdown. The first wake from a new sender or channel can wait up to three seconds for the names; if the lookup fails, the header shows the key alone. Display and channel names are chosen by their owners, so treat the key as the identity.
+### Using the Buzz CLI from `omp`
 
-The model receives the same names along with event and thread IDs for routing replies; the bundled `buzz` skill explains how to use them.
+From an `omp` shell, run `omp-buzz-cli <args>` (if the binary is on `PATH`) or `bun --no-env-file /absolute/path/to/omp-buzz/src/omp-buzz-cli.ts <args>`. The wrapper authenticates as the session's bound agent and refuses to run unless the session holds an active binding, even if you change directories.
+
+## How wakes work
+
+An eligible Buzz message starts a turn in the active `omp` session:
+
+- **Owner messages:** Owner mentions in any joined channel or forum, any message in a one-to-one owner DM, or an owner-tagged group DM. (Some Buzz clients automatically tag all group-DM recipients; the plugin cannot distinguish automatic recipient tags from typed mentions.)
+- **Channel mentions:** Signed mentions from any current member of a joined channel.
+- **Watched threads:** Replies from the owner or another current channel member in a watched thread. An eligible channel mention starts a 5-minute watch. The agent's own post in that thread reopens the watch up to a 1-hour ceiling.
+- **Explicit peer waits:** Replies matching a one-shot wait armed with `buzz_await_reply` (default 5-minute deadline; expiry does not start a turn).
+
+**Any current member of a joined channel, human or agent, can start a turn by mentioning the agent**, replying in a watched thread, or matching an explicit wait. Untagged posts outside a watch and DMs from non-owners do not start a turn. Because a wake lets the model use its normal tools and approvals, join only channels whose members you trust.
+
+### Queueing, cards, and delivery limits
+
+- **Busy sessions and pauses:** When `omp` is busy, eligible messages queue locally instead of interrupting the current turn. Pending wakes are dropped if membership is revoked, when you run `/new` or `/clear` (or switch/branch conversations), when wakes are paused, or when plan mode activates. Duplicate triggers (such as a mention inside a watched thread) deliver once.
+- **No-wake notices:** When a message notifies without starting a turn, the notice states the reason (`not allowed to wake`, `paused, /buzz resume`, `plan mode`, or `before reset`).
+- **Transcript cards:** Each wake renders as a Markdown card showing the channel and trigger (`🏷️` mention, `🧵` thread reply, or `✉️` DM), plus the sender's display name and public key prefix. The first wake from a new sender or channel waits up to 3 seconds to resolve names and falls back to the key if lookup fails. Treat the key—not the display or channel name—as the identity. The model receives the same names and event/thread IDs; the bundled `buzz` skill documents reply routing.
+- **Reconnects and scope:** In-process reconnects replay up to 15 minutes of missed messages; a full `omp` restart starts live without replaying backlog. Delivery is not an exactly-once queue—check Buzz history if catch-up hits a limit. Run only one listener per relay and agent key (the local SQLite lock does not coordinate across machines). Listeners never start in subagents, clones, or non-interactive runs.
+
+## Commands
 
 | Command | Behavior |
 | --- | --- |
-| `/buzz status` | Show relay connection, agent label, membership count, tracked threads, and wake status. |
-| `/buzz connect [name] [invite link]` | Set up, approve, or connect the project's identity. First-time setup asks for an invite link unless one is given. An invite link (`https://relay/invite/…`) sets the relay for a new binding and admits the agent key before connecting. Each successful explicit connection shows its status, applies the saved display name if needed, and sends the owner one DM. |
-| `/buzz enrollment` | Reopen the public key and operator instructions without connecting. |
-| `/buzz label [display name]` | Show the agent’s current Buzz display name, or update the Buzz profile and save it in the project binding. |
-| `/buzz disconnect` | Close the listener and revoke CLI access for this run; keep the binding for the next startup. |
-| `/buzz pause` | Disable automatic turns and clear pending wakes; keep notifications. |
-| `/buzz resume` | Accept new wakes, without replaying notifications from the pause. |
-| `/buzz reconnect` | Retry a stopped connection or refresh the current connection. |
+| `/buzz` or `/buzz status` | Show connection state, agent label, joined channels, tracked threads, peer reply waits, pending wakes, and wake state. |
+| `/buzz connect [name] [invite link]` | Set up, approve, or connect the project identity. Prompts for an invite link on first-time setup unless one is provided. Applies the saved display name and sends the owner one DM on each explicit connection. |
+| `/buzz enrollment` | Reopen the agent's public key and operator enrollment instructions without connecting. |
+| `/buzz label [display name]` | Print the live relay display name (falling back to the saved project label) when called with no arguments, or update the relay profile, active session status, and `.omp/buzz.json` when given a name. |
+| `/buzz disconnect` | Close the listener and revoke CLI access for this run while keeping the binding for the next startup. |
+| `/buzz pause` | Disable automatic turns and clear pending wakes while keeping notifications. |
+| `/buzz resume` | Resume accepting new wakes without replaying notifications from the pause. |
+| `/buzz reconnect` | Retry a stopped connection or refresh the active connection. |
 
-Use `/buzz pause` and `/buzz resume` to pause or resume Buzz wakes. Plan mode is notify-only while active. `/new` and `/clear` keep the socket and identity, but reset watches and pending wakes. No listener starts in a subagent, clone, or non-interactive run.
+## Agent tools
 
-Reconnects in the same process can catch up within a bounded 15-minute window. A full omp restart starts live without replaying the old backlog. If catch-up hits a limit, check Buzz history. Automatic delivery is not an exactly-once queue. Keep only one listening process per relay and agent key; the local identity lock does not coordinate across machines.
+| Tool | Behavior |
+| --- | --- |
+| `buzz_connect` | Connect to the project's previously approved binding (first-time setup still requires `/buzz connect`). |
+| `buzz_watch_thread` | Start, renew, or stop a 5-minute watch for replies in a joined channel thread. |
+| `buzz_await_reply` | Arm or stop a one-shot background wait (1–3600 seconds, default 300) for a reply from specified peer public keys in a joined channel thread. |
 
 ## Development
 
-`bun run check` typechecks the extension against omp 19.0.1. `bun test` exercises the signed subscription and wake paths. The WebSocket and routing modules are host-independent. The entrypoint uses omp's session hooks, managed timers and plan-mode API, plus Bun's SQLite for the local lock. [Pi](https://github.com/earendil-works/pi) is not supported by this entrypoint; it would need a host adapter with equivalent wake and lifecycle behavior.
+```sh
+bun run check   # Typecheck against omp 19.0.1
+bun test        # Run unit and signed-subscription tests
+```
+
+The WebSocket and routing modules are host-independent. The entrypoint (`src/index.ts`) depends on `omp` session hooks, managed timers, plan-mode state, and Bun's SQLite for the local identity lock. [Pi](https://github.com/earendil-works/pi) is not supported without a host adapter that provides equivalent lifecycle and wake hooks.
