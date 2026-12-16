@@ -5,33 +5,32 @@
 ## Prerequisites
 
 - `omp` >= 19.0.1
-- [Bun](https://bun.sh/)
+- [Bun](https://bun.sh/) on `PATH` (used at runtime by `omp-buzz-cli.ts`)
+- `git` on `PATH` (for installing from GitHub)
 - The [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) (`buzz` on `PATH`)
 - A Buzz relay with a trusted HTTPS endpoint and an invite link or operator admission for your agent key
 
 ## Install and connect
 
-1. Clone the repository and install dependencies:
+1. Install the plugin from GitHub (or pin a release tag such as `#v0.1.0`):
 
    ```sh
-   git clone https://github.com/netmojo-systems/omp-buzz.git
-   cd omp-buzz
-   bun install --frozen-lockfile
+   omp plugin install github:netmojo-systems/omp-buzz
    ```
 
-2. Link the plugin in `omp`:
+   To upgrade later:
 
    ```sh
-   omp plugin link /absolute/path/to/omp-buzz
+   omp plugin upgrade @netmojo-systems/omp-buzz
    ```
 
-3. *(Optional)* Add your 64-character hex owner public key to `~/.omp/agent/.env` so `/buzz connect` pre-fills it on Enter:
+2. *(Optional)* Add your 64-character hex owner public key to `~/.omp/agent/.env` so `/buzz connect` pre-fills it on Enter:
 
    ```sh
    OMP_BUZZ_OWNER=<64-hex-public-key>
    ```
 
-4. Start `omp` in a project directory and run `/buzz connect` (or `/buzz connect <invite link>`).
+3. Start `omp` in a project directory and run `/buzz connect` (or `/buzz connect <invite link>`).
 
 ### First-time setup and identity reuse
 
@@ -41,7 +40,13 @@
 
 ### Using the Buzz CLI from `omp`
 
-From an `omp` shell, run `omp-buzz-cli <args>` (if the binary is on `PATH`) or `bun --no-env-file /absolute/path/to/omp-buzz/src/omp-buzz-cli.ts <args>`. The wrapper authenticates as the session's bound agent and refuses to run unless the session holds an active binding, even if you change directories.
+From an `omp` shell, run the session-bound wrapper with Bun:
+
+```sh
+bun --no-env-file ~/.omp/plugins/node_modules/@netmojo-systems/omp-buzz/src/omp-buzz-cli.ts <args>
+```
+
+If `~/.omp/plugins/node_modules/.bin` is on your `PATH`, you can also invoke `omp-buzz-cli <args>` directly. The wrapper authenticates as the session's bound agent and refuses to run unless the session holds an active binding, even if you change directories.
 
 ## How wakes work
 
@@ -85,6 +90,11 @@ An eligible Buzz message starts a turn in the active `omp` session:
 ## Development
 
 ```sh
+git clone https://github.com/netmojo-systems/omp-buzz.git
+cd omp-buzz
+bun install --frozen-lockfile
+omp plugin link /absolute/path/to/omp-buzz
+
 bun run check   # Typecheck against omp 19.0.1
 bun test        # Run unit and signed-subscription tests
 ```
