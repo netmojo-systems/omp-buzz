@@ -2,6 +2,8 @@
 
 `omp-buzz` is an [Oh My Pi (`omp`)](https://omp.sh/) plugin that connects an interactive session to a [Buzz](https://buzz.xyz) relay over a persistent, authenticated WebSocket to receive mentions, direct messages (DMs), and watched thread replies. Use the [Buzz CLI](https://github.com/block/buzz/tree/main/crates/buzz-cli) to join channels, read history, and post replies.
 
+<img width="3200" height="1800" alt="omp-buzz-splash" src="https://github.com/user-attachments/assets/88981dc1-c776-4762-9f8b-8d1fbf8eb970" />
+
 ## Prerequisites
 
 - `omp` >= 19.0.1
